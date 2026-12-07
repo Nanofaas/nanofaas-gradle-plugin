@@ -113,6 +113,47 @@ Use `-PrecipeTag=<tag>` to replace the image tag in CI. Native recipes use
 The complete [recipe guide](https://github.com/Nanofaas/nanofaas/blob/main/docs/recipes.md)
 covers functions, services, native options, buildx and output ownership.
 
+## Rust control plane in a mixed recipe
+
+Use `schemaVersion: 2` and `controlPlane.build.mode: rust`. The plugin
+delegates the exact module selection and build to the Rust checkout's
+`xtask`. Cargo and the Rust toolchain must be on the build host. By
+default the checkout is `../nanofaas-rust` relative to the Gradle project.
+Use `-PnanofaasRustDir=/path/to/nanofaas-rust` to select a clean checkout
+that contains `scripts/stage-control-plane-rootfs.sh`.
+
+```yaml
+schemaVersion: 2
+name: rust-demo
+registry: {repository: "127.0.0.1:5000/nanofaas", tag: local-test}
+controlPlane:
+  modules: []
+  build: {mode: rust, profile: release}
+  container: {image: control-plane}
+```
+
+`validateRecipe` runs `xtask modules validate`. `assembleRecipe` stages
+`control-plane/nanofaas-control-plane` and its `artifact-manifest.json`,
+and builds an image if `controlPlane.container` is set. Its schema-v2
+`distribution.json` identifies the component as `sdk: rust, mode: rust`,
+with the Rust source commit, target, profile and binary digest under
+`components[].rust`. `publishRecipe` uses the existing registry workflow
+and records the pushed image digest. Function and service entries use
+their ordinary build settings and SDKs.
+
+The Rust profile defaults to `release`. Set `controlPlane.args` to supply
+exact process arguments in place of the image defaults. The default image
+command binds API and management ports on 8080 and 8081, respectively.
+Explicit args are also staged in `control-plane/launch-args.json` for
+a host launcher. The mode accepts Rust CLI arguments through `args`.
+The Spring config, JVM arguments and GraalVM build settings are
+specific to the Java control-plane modes.
+
+Rust images are built on Linux for the host's architecture. Omit
+`registry.platforms` for the regular Docker flow, or give the single
+host platform for the buildx flow. A multi-platform recipe with a Rust
+control plane needs a cross-platform artifact build.
+
 ## Module selection without recipes
 
 ```bash

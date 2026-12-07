@@ -44,8 +44,11 @@ public final class ControlPlaneModulesPlugin implements Plugin<Settings> {
         } else {
             RecipeBuildProperties.rejectOwnedFlags(recipe.source(),
                     settings.getStartParameter().getProjectProperties().keySet());
-            selected = selectFromRecipe(settings, recipe, descriptors);
-            RecipeBuildProperties.requireBuildMetadata(recipe.source(), recipe.data(), selected);
+            boolean rust = RecipeRust.selected(recipe.data());
+            selected = selectFromRecipe(settings, recipe, descriptors, rust);
+            if (!rust) {
+                RecipeBuildProperties.requireBuildMetadata(recipe.source(), recipe.data(), selected);
+            }
             nativeBuild = recipeNativeBuild(settings, recipe);
         }
         Map<String, Map<String, String>> projectProperties =
@@ -112,10 +115,15 @@ public final class ControlPlaneModulesPlugin implements Plugin<Settings> {
 
     /** With a recipe, its module list is the only composition source: no selector, no environment. */
     private static List<String> selectFromRecipe(Settings settings, RecipeReader.Document recipe,
-                                                 List<ModuleDescriptor> descriptors) {
+                                                 List<ModuleDescriptor> descriptors, boolean rust) {
         if (settings.getStartParameter().getProjectProperties().containsKey(SELECTOR_PROPERTY)) {
             throw RecipeReader.failure(recipe.source(), "-PcontrolPlaneModules cannot be combined with -Precipe;"
                     + " the recipe's controlPlane.modules selects the modules");
+        }
+        // A Rust recipe has no Java control-plane modules. The recipe task hands the
+        // declared list to xtask for validation and keeps it in the distribution report.
+        if (rust) {
+            return List.of();
         }
         List<String> requested = new ArrayList<>();
         recipe.data().at("/controlPlane/modules").forEach(module -> requested.add(module.asText()));
@@ -143,9 +151,9 @@ public final class ControlPlaneModulesPlugin implements Plugin<Settings> {
             throw RecipeReader.failure(recipe.source(), "-P" + BUILD_TYPE_PROPERTY + "=" + buildType
                     + " contradicts controlPlane.build.mode " + mode);
         }
-        if (mode.equals("jvm") && isNativeBuildRequested(settings)) {
+        if (!mode.equals("native") && isNativeBuildRequested(settings)) {
             throw RecipeReader.failure(recipe.source(), "native tasks " + settings.getStartParameter().getTaskNames()
-                    + " requested, but the recipe declares a jvm control plane; build it with assembleRecipe");
+                    + " requested, but the recipe declares a " + mode + " control plane; build it with assembleRecipe");
         }
         return mode.equals("native");
     }

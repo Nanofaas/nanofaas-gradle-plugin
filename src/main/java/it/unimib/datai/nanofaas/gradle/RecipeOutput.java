@@ -128,11 +128,15 @@ final class RecipeOutput {
         for (JsonNode component : components) {
             if (!component.isObject() || !matches(component.path("name"), "[a-z0-9]+(?:-[a-z0-9]+)*")
                     || !matches(component.path("sdk"), "java|java-lite|python|javascript|go|bash|rust|dockerfile")
-                    || !matches(component.path("mode"), "jvm|native|container")
+                    || !matches(component.path("mode"), version == 2 ? "jvm|native|container|rust" : "jvm|native|container")
                     || (version == 2 && !matches(component.path("kind"), "control-plane|function|service"))) {
                 return false;
             }
             JsonNode artifact = component.path("artifact");
+            if ("rust".equals(component.path("mode").asText())
+                    && !validRustControlPlane(component, artifact)) {
+                return false;
+            }
             boolean containerOnly = component.path("mode").asText().equals("container");
             if (containerOnly ? !artifact.isNull() : !artifact.isTextual() || artifact.asText().isBlank()) {
                 return false;
@@ -160,6 +164,18 @@ final class RecipeOutput {
             }
         }
         return true;
+    }
+
+    private static boolean validRustControlPlane(JsonNode component, JsonNode artifact) {
+        JsonNode rust = component.path("rust");
+        return "control-plane".equals(component.path("kind").asText())
+                && "rust".equals(component.path("sdk").asText())
+                && "control-plane/".equals(artifact.asText())
+                && ("control-plane/" + RecipeRust.MANIFEST).equals(rust.path("manifest").asText())
+                && matches(rust.path("sourceCommit"), "[0-9a-f]{40}")
+                && matches(rust.path("binarySha256"), "[0-9a-f]{64}")
+                && matches(rust.path("profile"), "dev|release")
+                && rust.path("target").isTextual() && !rust.path("target").asText().isBlank();
     }
 
     private static boolean matches(JsonNode value, String pattern) {

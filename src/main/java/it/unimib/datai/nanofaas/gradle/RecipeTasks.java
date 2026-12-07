@@ -48,6 +48,10 @@ final class RecipeTasks {
             return kind.equals("control-plane");
         }
 
+        boolean rustControlPlane() {
+            return controlPlane() && "rust".equals(sdk);
+        }
+
         boolean containerBuilt() {
             return nativeOptions != null && nativeOptions.builder().equals("container");
         }
@@ -163,18 +167,24 @@ final class RecipeTasks {
         List<Target> resolved = new ArrayList<>();
         Set<String> images = new HashSet<>();
 
-        Project controlPlane = root.findProject(":control-plane");
         String controlPlaneMode = data.at("/controlPlane/build/mode").asText();
-        if (controlPlane == null) {
-            throw fail("controlPlane: project :control-plane is not available in this build");
+        if (RecipeRust.selected(data)) {
+            resolved.add(new Target("controlPlane", "control-plane", "control-plane", "rust", controlPlaneMode,
+                    null, null, null, "control-plane/", image(data.path("controlPlane"), "controlPlane", images),
+                    null, null, null));
+        } else {
+            Project controlPlane = root.findProject(":control-plane");
+            if (controlPlane == null) {
+                throw fail("controlPlane: project :control-plane is not available in this build");
+            }
+            if (!controlPlane.getTasks().getNames().contains(taskName("java", controlPlaneMode))) {
+                throw fail("controlPlane.build.mode: the control plane does not support " + controlPlaneMode);
+            }
+            resolved.add(new Target("controlPlane", "control-plane", "control-plane", "java", controlPlaneMode,
+                    controlPlane.getPath() + ":" + taskName("java", controlPlaneMode), null, null, "control-plane/",
+                    image(data.path("controlPlane"), "controlPlane", images), jvmArgs(data.path("controlPlane")), null,
+                    RecipeBuildProperties.effectiveNative(data.path("controlPlane"))));
         }
-        if (!controlPlane.getTasks().getNames().contains(taskName("java", controlPlaneMode))) {
-            throw fail("controlPlane.build.mode: the control plane does not support " + controlPlaneMode);
-        }
-        resolved.add(new Target("controlPlane", "control-plane", "control-plane", "java", controlPlaneMode,
-                controlPlane.getPath() + ":" + taskName("java", controlPlaneMode), null, null, "control-plane/",
-                image(data.path("controlPlane"), "controlPlane", images), jvmArgs(data.path("controlPlane")), null,
-                RecipeBuildProperties.effectiveNative(data.path("controlPlane"))));
 
         resolveComponents(data.path("functions"), "functions", "function", catalog(), images, resolved);
         resolveComponents(data.path("services"), "services", "service", serviceCatalog(), images, resolved);
@@ -227,6 +237,10 @@ final class RecipeTasks {
 
     /** GraalVM cannot cross-compile: a host-built executable is copied as-is into a Linux image. The container builder is Linux. */
     static String hostProblem(String osName, Target target, int declaredVersion) {
+        if (target.rustControlPlane()) {
+            return target.image() != null && !osName.startsWith("Linux")
+                    ? "a Rust control-plane image needs a Linux build host" : null;
+        }
         if (osName.startsWith("Linux") || !target.mode().equals("native") || target.image() == null || target.containerBuilt()) {
             return null;
         }
@@ -271,6 +285,11 @@ final class RecipeTasks {
 
     @SuppressWarnings("unchecked")
     private List<String> modules() {
+        if (RecipeRust.selected(recipe.data())) {
+            List<String> requested = new ArrayList<>();
+            recipe.data().at("/controlPlane/modules").forEach(node -> requested.add(node.asText()));
+            return requested.stream().sorted().toList();
+        }
         return (List<String>) root.getGradle().getExtensions().getExtraProperties()
                 .get(ControlPlaneModulesPlugin.SELECTED_EXTRA_PROPERTY);
     }
@@ -292,7 +311,9 @@ final class RecipeTasks {
         String buildx = platforms == null ? "" : " (docker buildx build --platform " + String.join(",", platforms)
                 + ", provenance: " + (RecipeBuildx.provenance(recipe.data()) ? "max" : "off") + ")";
         for (Target target : targets) {
-            String build = platforms != null && target.containerBuilt() && target.image() != null
+            String build = target.rustControlPlane()
+                    ? "cargo xtask build (" + recipe.data().at("/controlPlane/build/profile").asText("release") + ")"
+                    : platforms != null && target.containerBuilt() && target.image() != null
                     ? "docker buildx build -f " + RecipeContainerBuild.DOCKERFILE + " --target " + RecipeBuildx.NATIVE_TARGET
                             + " (container builder, " + target.nativeOptions().distribution() + ")"
                     : target.containerBuilt()

@@ -251,6 +251,44 @@ class RecipeReaderTest {
         assertThat(document.data().at("/services/1/sdk").asText()).isEqualTo("dockerfile");
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"dev", "release"})
+    void acceptsRustBuildProfiles(String profile) throws IOException {
+        Path file = write("""
+                schemaVersion: 2
+                name: demo
+                controlPlane: {modules: [], build: {mode: rust, profile: %s}}
+                """.formatted(profile));
+
+        JsonNode data = new RecipeReader().read(file, null).data();
+
+        assertThat(data.at("/controlPlane/build/mode").asText()).isEqualTo("rust");
+        assertThat(data.at("/controlPlane/build/profile").asText()).isEqualTo(profile);
+    }
+
+    @Test
+    void readsRustControlPlaneWithExactArguments() throws IOException {
+        Path file = write("""
+                schemaVersion: 2
+                name: demo
+                controlPlane:
+                  modules: []
+                  build: {mode: rust}
+                  args: ['--listen', '0.0.0.0:8080', '', '--verbose']
+                """);
+
+        JsonNode controlPlane = new RecipeReader().read(file, null).data().at("/controlPlane");
+
+        assertThat(controlPlane.at("/args").size()).isEqualTo(4);
+        assertThat(controlPlane.at("/args/0").asText()).isEqualTo("--listen");
+        assertThat(controlPlane.at("/args/1").asText()).isEqualTo("0.0.0.0:8080");
+        assertThat(controlPlane.at("/args/2").asText()).isEmpty();
+        assertThat(controlPlane.at("/args/3").asText()).isEqualTo("--verbose");
+        assertThat(controlPlane.at("/build/profile").isMissingNode()).isTrue();
+        assertThat(controlPlane.path("jvm").isMissingNode()).isTrue();
+        assertThat(controlPlane.path("config").isMissingNode()).isTrue();
+    }
+
     @Test
     void normalisesV1ToTheV2Model() throws IOException {
         RecipeReader.Document document = new RecipeReader().read(write(VALID), null);
@@ -331,7 +369,37 @@ class RecipeReaderTest {
                 Arguments.of("non-boolean provenance", head
                         + "registry: {repository: r.example, tag: t, platforms: [linux/amd64], provenance: max}\n" + cp,
                         "provenance"),
-                Arguments.of("string version", "schemaVersion: '2'\nname: demo\n" + cp, "supported versions are 1 and 2"));
+                Arguments.of("string version", "schemaVersion: '2'\nname: demo\n" + cp, "supported versions are 1 and 2"),
+                Arguments.of("v1 with rust mode", BASE
+                        + "controlPlane: {modules: [], build: {mode: rust}}\n", "mode"),
+                Arguments.of("rust with jvm", head
+                        + "controlPlane: {modules: [], build: {mode: rust}, jvm: {args: [-Xmx1m]}}\n", "jvm"),
+                Arguments.of("rust with config", head
+                        + "controlPlane: {modules: [], build: {mode: rust}, config: {a: b}}\n", "config"),
+                Arguments.of("rust with native options", head
+                        + "controlPlane: {modules: [], build: {mode: rust, native: {gc: G1}}}\n", "native"),
+                Arguments.of("rust with variant", head
+                        + "controlPlane: {modules: [], build: {mode: rust, variant: native-o3-g1}}\n", "variant"),
+                Arguments.of("rust with builder", head
+                        + "controlPlane: {modules: [], build: {mode: rust, builder: host}}\n", "builder"),
+                Arguments.of("args in jvm mode", head
+                        + "controlPlane: {modules: [], build: {mode: jvm}, args: [--x]}\n", "args"),
+                Arguments.of("args in native mode", head
+                        + "controlPlane: {modules: [], build: {mode: native}, args: [--x]}\n", "args"),
+                Arguments.of("rust args not an array", head
+                        + "controlPlane: {modules: [], build: {mode: rust}, args: --x}\n", "args"),
+                Arguments.of("profile in jvm mode", head
+                        + "controlPlane: {modules: [], build: {mode: jvm, profile: release}}\n", "profile"),
+                Arguments.of("profile in native mode", head
+                        + "controlPlane: {modules: [], build: {mode: native, profile: dev}}\n", "profile"),
+                Arguments.of("unknown rust profile", head
+                        + "controlPlane: {modules: [], build: {mode: rust, profile: debug}}\n", "profile"),
+                Arguments.of("newline in rust arg", head
+                        + "controlPlane: {modules: [], build: {mode: rust}, args: [\"--a=1\\nb\"]}\n", "args"),
+                Arguments.of("NUL in rust arg", head
+                        + "controlPlane: {modules: [], build: {mode: rust}, args: [\"--a=\\0\"]}\n", "args"),
+                Arguments.of("non-string rust arg", head
+                        + "controlPlane: {modules: [], build: {mode: rust}, args: [1]}\n", "args"));
     }
 
     @ParameterizedTest(name = "{0}")

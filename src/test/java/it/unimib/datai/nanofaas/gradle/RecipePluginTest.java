@@ -782,6 +782,128 @@ class RecipePluginTest {
     }
 
     @Test
+    void publishesRustControlPlaneAndOriginalJavaFunction() throws IOException {
+        recipe(V2_HEADER + """
+                registry: {repository: registry.example:5000/team, tag: rust}
+                controlPlane:
+                  modules: [rust-only, alpha]
+                  build: {mode: rust, profile: dev}
+                  container: {image: control-plane}
+                  args: ["--listen", "0.0.0.0:9090", "--management-listen=0.0.0.0:9091"]
+                functions:
+                  - name: word-stats
+                    sdk: java
+                    build: {mode: jvm}
+                    container: {image: word-stats}
+                """);
+        Path cargo = rustCargo();
+        runner("publishRecipe", "-Precipe=recipe.yaml", "-PnanofaasRustDir=rust-checkout", docker())
+                .withEnvironment(Map.of("CARGO", cargo.toString())).build();
+
+        JsonNode distribution = report();
+        JsonNode controlPlane = distribution.at("/components/0");
+        String reference = "registry.example:5000/team/control-plane:rust";
+        assertThat(distribution.path("modules").toString()).isEqualTo("[\"alpha\",\"rust-only\"]");
+        assertThat(controlPlane.path("sdk").asText()).isEqualTo("rust");
+        assertThat(controlPlane.path("mode").asText()).isEqualTo("rust");
+        assertThat(controlPlane.at("/rust/profile").asText()).isEqualTo("dev");
+        assertThat(controlPlane.at("/rust/manifest").asText()).isEqualTo("control-plane/artifact-manifest.json");
+        assertThat(controlPlane.at("/rust/binarySha256").asText()).matches("[0-9a-f]{64}");
+        assertThat(controlPlane.at("/image/digest").asText()).matches("sha256:[0-9a-f]{64}");
+        assertThat(controlPlane.at("/image/status").asText()).isEqualTo("published");
+        assertThat(projectDir.resolve("markers/control-plane-bootJar")).doesNotExist();
+        assertThat(projectDir.resolve("markers/word-stats-bootJar")).exists();
+        Path staged = projectDir.resolve("build/recipes/demo/control-plane");
+        assertThat(staged.resolve("Dockerfile"))
+                .content().contains("CMD [\"--listen\",\"0.0.0.0:9090\",\"--management-listen=0.0.0.0:9091\"]");
+        assertThat(staged.resolve("rootfs/bin/nanofaas")).isExecutable();
+        assertThat(dockerCalls()).contains(List.of("push", reference),
+                List.of("push", "registry.example:5000/team/word-stats:rust"));
+        assertThat(projectDir.resolve("rust-checkout/cargo.log")).content()
+                .contains("run -p xtask --locked -- modules validate --modules alpha,rust-only")
+                .contains("run -p xtask --locked -- build --modules alpha,rust-only --profile dev");
+    }
+
+    @Test
+    void assemblesRustCoreWithoutDockerAndRejectsBadBinaryDigest() throws IOException {
+        recipe(V2_HEADER + """
+                controlPlane: {modules: [], build: {mode: rust}}
+                """);
+        Path cargo = rustCargo();
+        runner("assembleRecipe", "-Precipe=recipe.yaml", "-PnanofaasRustDir=rust-checkout", docker())
+                .withEnvironment(Map.of("CARGO", cargo.toString())).build();
+        assertThat(report().at("/components/0/rust/profile").asText()).isEqualTo("release");
+        assertThat(report().at("/components/0/image").isNull()).isTrue();
+        assertThat(projectDir.resolve("rust-checkout/cargo.log")).content()
+                .contains("modules validate --preset core").contains("build --preset core --profile release");
+        assertThat(projectDir.resolve("docker.log")).doesNotExist();
+
+        Files.delete(projectDir.resolve("build/recipes/demo/.nanofaas-recipe-output"));
+        write("rust-checkout/bad-digest", "");
+        assertThat(runner("assembleRecipe", "-Precipe=recipe.yaml", "-PnanofaasRustDir=rust-checkout", docker())
+                .withEnvironment(Map.of("CARGO", cargo.toString())).buildAndFail().getOutput())
+                .contains("Rust artifact manifest or executable does not match the recipe");
+        assertThat(projectDir.resolve("build/recipes/demo/distribution.json")).doesNotExist();
+        assertThat(projectDir.resolve("docker.log")).doesNotExist();
+    }
+
+    @Test
+    void rustBuildxUsesTheStagedHostBinary() throws IOException {
+        String platform = RecipeBuildx.hostPlatform(System.getProperty("os.arch"));
+        recipe(V2_HEADER + ("""
+                registry: {repository: registry.example:5000/team, tag: rust, platforms: [%s]}
+                controlPlane: {modules: [], build: {mode: rust}, container: {image: control-plane}}
+                """).formatted(platform));
+        Path cargo = rustCargo();
+        runner("publishRecipe", "-Precipe=recipe.yaml", "-PnanofaasRustDir=rust-checkout", docker())
+                .withEnvironment(Map.of("CARGO", cargo.toString())).build();
+
+        JsonNode image = report().at("/components/0/image");
+        assertThat(image.path("platforms").get(0).asText()).isEqualTo(platform);
+        assertThat(image.path("status").asText()).isEqualTo("published");
+        assertThat(image.path("digest").asText()).matches("sha256:[0-9a-f]{64}");
+        assertThat(dockerCalls()).anySatisfy(command -> assertThat(command)
+                .containsSubsequence("buildx", "build", "--platform", platform)
+                .contains("--push")
+                .contains(projectDir.resolve("build/recipes/demo/control-plane/Dockerfile").toString()));
+
+        String foreign = "linux/amd64".equals(platform) ? "linux/arm64" : "linux/amd64";
+        recipe(V2_HEADER + ("""
+                registry: {repository: registry.example:5000/team, tag: rust, platforms: [%s]}
+                controlPlane: {modules: [], build: {mode: rust}, container: {image: control-plane}}
+                """).formatted(foreign));
+        assertThat(fails("publishRecipe", "-Precipe=recipe.yaml", "-PnanofaasRustDir=rust-checkout", docker()))
+                .contains("registry.platforms must identify that single platform");
+    }
+
+    private Path rustCargo() throws IOException {
+        write("rust-checkout/xtask/Cargo.toml", "");
+        write("rust-checkout/scripts/stage-control-plane-rootfs.sh", "#!/bin/sh\ntest -x \"$1/bin/nanofaas\"\n");
+        write("rust-checkout/cargo", """
+                #!/bin/sh
+                set -eu
+                printf '%s\\n' "$*" >> cargo.log
+                shift 5
+                if [ "$1" = modules ]; then exit 0; fi
+                test "$1" = build
+                if [ "$2" = --preset ]; then modules='[]'; else modules='["alpha","rust-only"]'; fi
+                profile=$5
+                output=$7
+                mkdir -p "$output"
+                printf '#!/bin/sh\\nexit 0\\n' > "$output/nanofaas-control-plane"
+                chmod +x "$output/nanofaas-control-plane"
+                sha=$(sha256sum "$output/nanofaas-control-plane")
+                digest=${sha%% *}
+                if [ -f bad-digest ]; then digest=bad; fi
+                printf '{"schemaVersion":1,"sourceCommit":"%040d","lockfileSha256":"%064d","profile":"%s","target":"x86_64-unknown-linux-gnu","requestedModules":%s,"effectiveModules":%s,"binarySha256":"%s"}\\n' \\
+                    1 1 "$profile" "$modules" "$modules" "$digest" > "$output/artifact-manifest.json"
+                """);
+        Path cargo = projectDir.resolve("rust-checkout/cargo");
+        assertThat(cargo.toFile().setExecutable(true)).isTrue();
+        return cargo;
+    }
+
+    @Test
     void imageIdSurvivesPublication() throws IOException {
         recipe(PUBLISH_CP_ONLY);
 

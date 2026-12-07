@@ -54,6 +54,13 @@ final class RecipeBuildx {
 
     /** GraalVM cannot cross-compile: a host-built native image can target only the host's own platform. */
     static String platformProblem(String osArch, List<String> platforms, RecipeTasks.Target target) {
+        if (target.rustControlPlane() && target.image() != null) {
+            String host = hostPlatform(osArch);
+            if (host == null || (platforms != null && !platforms.equals(List.of(host)))) {
+                return "the Rust control plane is compiled for the Linux host platform " + osArch
+                        + "; registry.platforms must identify that single platform";
+            }
+        }
         if (platforms == null || !target.mode().equals("native") || target.image() == null || target.containerBuilt()) {
             return null;
         }

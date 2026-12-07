@@ -51,9 +51,11 @@
         "config": {
           "description": "Spring configuration written to config/recipe.yaml; not validated property by property.",
           "type": "object"
-        }
+        },
+        "args": {"$ref": "#/$defs/rustArgs"}
       },
-      "$ref": "#/$defs/nativeHasNoJvm"
+      "$ref": "#/$defs/nativeHasNoJvm",
+      "allOf": [{"$ref": "#/$defs/rustHasNoJavaFields"}]
     },
     "functions": {
       "type": "array",
@@ -113,12 +115,23 @@
       "additionalProperties": false,
       "required": ["mode"],
       "properties": {
-        "mode": {"enum": ["jvm", "native"]},
+        "mode": {"enum": ["jvm", "native", "rust"]},
+        "profile": {"description": "Rust build profile; the task layer defaults it to release.", "enum": ["dev", "release"]},
         "native": {"$ref": "#/$defs/native"},
         "variant": {"description": "Label written to nanofaas-build.properties; needs the build-metadata module.", "$ref": "#/$defs/slug"},
         "builder": {"description": "Where a native component compiles: host (default) or container (tools/native-java/Dockerfile's builder).", "enum": ["host", "container"]}
       },
-      "$ref": "#/$defs/nativeOptionsNeedNativeMode"
+      "$ref": "#/$defs/nativeOptionsNeedNativeMode",
+      "allOf": [
+        {
+          "if": {"required": ["mode"], "properties": {"mode": {"enum": ["jvm", "native"]}}},
+          "then": {"properties": {"profile": false}}
+        },
+        {
+          "if": {"required": ["mode"], "properties": {"mode": {"const": "rust"}}},
+          "then": {"properties": {"native": false, "variant": false, "builder": false}}
+        }
+      ]
     },
     "jvm": {
       "type": "object",
@@ -150,6 +163,22 @@
         "properties": {"build": {"required": ["mode"], "properties": {"mode": {"const": "native"}}}}
       },
       "then": {"properties": {"jvm": false}}
+    },
+    "rustArgs": {
+      "description": "Exact arguments passed to the Rust control plane; spaces are preserved and the empty string is a discrete argument.",
+      "type": "array",
+      "items": {
+        "type": "string",
+        "not": {"pattern": "[\\u0000\\n\\r]"}
+      }
+    },
+    "rustHasNoJavaFields": {
+      "if": {
+        "required": ["build"],
+        "properties": {"build": {"required": ["mode"], "properties": {"mode": {"const": "rust"}}}}
+      },
+      "then": {"properties": {"jvm": false, "config": false}},
+      "else": {"properties": {"args": false}}
     },
     "function": {
       "type": "object",

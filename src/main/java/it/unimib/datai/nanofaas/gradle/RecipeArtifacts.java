@@ -85,10 +85,24 @@ final class RecipeArtifacts {
                     + " registry.platforms, which this recipe does not set");
         }
 
+        RecipeTasks.Target rustTarget = targets.stream().filter(RecipeTasks.Target::rustControlPlane)
+                .findFirst().orElse(null);
+        RecipeRust rust = rustTarget == null ? null : new RecipeRust(root, recipe, modules);
+        TaskProvider<Task> validateRust = rust == null ? null : root.getTasks().register("validateRustRecipe", task -> {
+            task.setDescription("Validates the Rust control-plane module selection with xtask.");
+            task.doLast(ignored -> rust.validate(services.getExec()));
+        });
+        if (validateRust != null) {
+            root.getTasks().named("validateRecipe", task -> task.dependsOn(validateRust));
+        }
+
         TaskProvider<Task> clean = root.getTasks().register("cleanRecipe", task -> {
             task.setDescription("Empties the recipe output directory it owns and marks it; refuses any other directory.");
             // Gradle's stale-output cleanup must know that this marker belongs to cleanRecipe.
             task.getOutputs().file(output.resolve(RecipeOutput.MARKER));
+            if (validateRust != null) {
+                task.dependsOn(validateRust);
+            }
             // Every assembly starts from an empty owned directory, even when inputs are unchanged.
             task.getOutputs().upToDateWhen(ignored -> false);
             task.doLast(ignored -> RecipeOutput.claim(recipe.source(), output, rootDir));
@@ -110,11 +124,24 @@ final class RecipeArtifacts {
             targets.stream().filter(target -> target.task() != null && !target.containerBuilt())
                     .forEach(target -> stageJava(root, sync, target));
         });
+        TaskProvider<Task> assembleRust = rust == null ? null
+                : root.getTasks().register("assembleRustControlPlane", task -> {
+                    task.setDescription("Builds and stages the Rust control plane through xtask.");
+                    task.dependsOn(stage);
+                    task.doLast(ignored -> {
+                        RecipeOutput.requireOwned(recipe.source(), output, rootDir);
+                        rust.assemble(services.getExec(), output.resolve(rustTarget.stagingDir()),
+                                task.getTemporaryDir().toPath(), rustTarget.image() != null);
+                    });
+                });
         // Not a doLast of the Sync: with every Java component built in the container, the Sync has no source, is
         // skipped as NO-SOURCE, and would take the control plane's config/recipe.yaml with it.
         TaskProvider<Task> runtimeFiles = root.getTasks().register("writeRecipeRuntimeFiles", task -> {
             task.setDescription("Writes jvm.options, launch.args and config/recipe.yaml into the staged components.");
             task.dependsOn(stage);
+            if (assembleRust != null) {
+                task.dependsOn(assembleRust);
+            }
             // A NO-SOURCE Sync also skips its own ownership check, so -x cleanRecipe must be refused here too.
             task.doFirst(ignored -> RecipeOutput.requireOwned(recipe.source(), output, rootDir));
             task.doLast(ignored -> targets.stream().filter(target -> target.task() != null)
@@ -202,8 +229,24 @@ final class RecipeArtifacts {
 
         root.getTasks().named("assembleRecipe", task -> {
             task.dependsOn(runtimeFiles, images, containerBuilds.values());
-            task.doLast(ignored -> writeReport(output.resolve(REPORT),
-                    report(recipe, targets, modules, source(services.getExec(), rootDir, output), imageIds)));
+            task.doLast(ignored -> {
+                ObjectNode distribution = report(recipe, targets, modules,
+                        source(services.getExec(), rootDir, output), imageIds);
+                if (rust != null) {
+                    JsonNode manifest = rust.readVerifiedManifest(output.resolve(rustTarget.stagingDir()));
+                    for (JsonNode node : distribution.path("components")) {
+                        if ("control-plane".equals(node.path("kind").asText())) {
+                            ((ObjectNode) node).putObject("rust")
+                                    .put("manifest", rustTarget.stagingDir() + RecipeRust.MANIFEST)
+                                    .put("sourceCommit", manifest.path("sourceCommit").asText())
+                                    .put("profile", manifest.path("profile").asText())
+                                    .put("target", manifest.path("target").asText())
+                                    .put("binarySha256", manifest.path("binarySha256").asText());
+                        }
+                    }
+                }
+                writeReport(output.resolve(REPORT), distribution);
+            });
         });
         root.getTasks().named("publishRecipe", task -> {
             task.dependsOn("assembleRecipe");
@@ -480,11 +523,19 @@ final class RecipeArtifacts {
 
     /** Java images build from their staged directory (the repository .dockerignore hides build/); others from the repository. */
     static List<String> dockerBuild(String docker, Path rootDir, Path output, RecipeTasks.Target target) {
-        return List.of(docker, "build", "-f", dockerfile(rootDir, target).toString(), "-t", target.image(),
-                context(rootDir, output, target).toString());
+        List<String> command = new ArrayList<>(List.of(docker, "build"));
+        if (target.rustControlPlane()) {
+            command.addAll(List.of("--platform", RecipeBuildx.hostPlatform(System.getProperty("os.arch"))));
+        }
+        command.addAll(List.of("-f", dockerfile(rootDir, output, target).toString(), "-t", target.image(),
+                context(rootDir, output, target).toString()));
+        return command;
     }
 
-    private static Path dockerfile(Path rootDir, RecipeTasks.Target target) {
+    private static Path dockerfile(Path rootDir, Path output, RecipeTasks.Target target) {
+        if (target.rustControlPlane()) {
+            return output.resolve(target.stagingDir()).resolve("Dockerfile");
+        }
         Path dockerfile = target.dockerfile() != null ? rootDir.resolve(target.dockerfile())
                 : rootDir.resolve("deploy/recipes/Dockerfile." + target.mode());
         if (!Files.isSymbolicLink(dockerfile)) {
@@ -507,7 +558,7 @@ final class RecipeArtifacts {
                                              Map<String, String> passThrough, Path containerdRepository,
                                              boolean useLocalContainerdRepository) {
         if (!target.containerBuilt()) {
-            return List.of("-f", dockerfile(rootDir, target).toString(), context(rootDir, output, target).toString());
+            return List.of("-f", dockerfile(rootDir, output, target).toString(), context(rootDir, output, target).toString());
         }
         String projectPath = target.task().substring(0, target.task().lastIndexOf(':'));
         List<String> arguments = new ArrayList<>(List.of("-f", rootDir.resolve(RecipeContainerBuild.DOCKERFILE).toString(),
