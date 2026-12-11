@@ -18,6 +18,36 @@ class ControlPlaneModuleProjectPluginTest {
 
     @Test
     void addsStrongAsImplementationAndWeakAsCompileOnlyWithoutTestDependencies() throws IOException {
+        writeProject();
+
+        BuildResult result = GradleRunner.create()
+                .withProjectDir(projectDir.toFile())
+                .withArguments(":control-plane-modules:consumer:printModuleDependencies",
+                        "-PcontrolPlaneModules=consumer,strong,weak")
+                .withPluginClasspath()
+                .forwardOutput()
+                .build();
+
+        assertThat(result.getOutput()).contains("implementation=[strong]")
+                .contains("compileOnly=[weak]")
+                .contains("testImplementation=[]");
+    }
+
+    @Test
+    void explicitDependenciesKeepSelectionRulesWithoutAddingImplementationProjects() throws IOException {
+        writeProject();
+
+        GradleRunner runner = GradleRunner.create().withProjectDir(projectDir.toFile()).withPluginClasspath();
+        var result = runner.withArguments(":control-plane-modules:consumer:printModuleDependencies",
+                "-PcontrolPlaneModules=consumer,strong", "-PnanofaasExplicitModuleDependencies=true").build();
+        assertThat(result.getOutput()).contains("implementation=[]", "compileOnly=[]");
+
+        var invalid = runner.withArguments("help", "-PcontrolPlaneModules=consumer",
+                "-PnanofaasExplicitModuleDependencies=true").buildAndFail();
+        assertThat(invalid.getOutput()).contains("strong");
+    }
+
+    private void writeProject() throws IOException {
         Files.writeString(projectDir.resolve("settings.gradle"),
                 "plugins { id 'io.github.nanofaas.build' }\n");
         Files.writeString(projectDir.resolve("build.gradle"), "");
@@ -34,18 +64,6 @@ class ControlPlaneModuleProjectPluginTest {
                     }
                 }
                 """);
-
-        BuildResult result = GradleRunner.create()
-                .withProjectDir(projectDir.toFile())
-                .withArguments(":control-plane-modules:consumer:printModuleDependencies",
-                        "-PcontrolPlaneModules=consumer,strong,weak")
-                .withPluginClasspath()
-                .forwardOutput()
-                .build();
-
-        assertThat(result.getOutput()).contains("implementation=[strong]")
-                .contains("compileOnly=[weak]")
-                .contains("testImplementation=[]");
     }
 
     private void writeModule(String id, String defaultEnabled, String strong,

@@ -215,6 +215,11 @@ The plugin composes `openapi/core.yaml` with the `openapi.yaml` fragment in each
 selected module's directory, when present, for the `:control-plane` project's
 resources.
 
+Set `nanofaasExplicitModuleDependencies=true` when modules declare their Gradle
+dependencies on contract projects. The plugin still validates descriptor
+requirements and selects implementation modules for the control-plane artifact.
+The module build scripts supply their own compile and runtime dependencies.
+
 ## Repository boundary
 
 This repository owns the Java plugin, its tests and the

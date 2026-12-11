@@ -11,6 +11,10 @@ public final class ControlPlaneModuleProjectPlugin implements Plugin<Project> {
 
     @Override
     public void apply(Project project) {
+        if (project.getProviders().gradleProperty("nanofaasExplicitModuleDependencies")
+                .map(Boolean::parseBoolean).getOrElse(false)) {
+            return;
+        }
         ModuleDescriptor descriptor = new ModuleDescriptorReader()
                 .read(Path.of(project.getProjectDir().toURI()).resolve("module.properties"));
         AtomicBoolean configured = new AtomicBoolean();
