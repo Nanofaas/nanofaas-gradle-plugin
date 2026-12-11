@@ -168,8 +168,8 @@ When no selector is supplied, default-enabled modules are selected. The
 is authoritative: the selector property is rejected and the environment fallback
 is ignored.
 
-Modules live under `platform/modules/<id>/` with a `build.gradle` or
-`build.gradle.kts` and a descriptor such as:
+A module is a directory under `platform/modules/`, at any depth, holding a
+`build.gradle` or `build.gradle.kts` and a `module.properties` descriptor such as:
 
 ```properties
 schemaVersion=1
@@ -181,11 +181,39 @@ requires.oneOf=
 conflicts=
 ```
 
+The descriptor's `id` names the module, not its directory: it is the Gradle
+project `:control-plane-modules:<id>`, the selector value and the recipe entry.
+It must be a single lowercase identifier (`[a-z0-9]+(-[a-z0-9]+)*`, not `none` or
+`all`) and unique; a duplicate fails naming both directories. For example:
+
+```text
+platform/modules/
+  sync-queue/                 # :control-plane-modules:sync-queue
+    module.properties         # id=sync-queue
+    api/build.gradle          # not a module: include it from settings.gradle
+  deployment-provider/        # container: no build file, searched
+    api/build.gradle          # not a module
+    k8s/                      # :control-plane-modules:k8s-deployment-provider
+      build.gradle
+      module.properties       # id=k8s-deployment-provider
+      openapi.yaml
+  execution-runtime/build.gradle  # no descriptor: a project, not a module
+```
+
+Discovery descends only through directories without a build file. It stops at
+each Gradle project after reading its root `module.properties`, so `api/`, `src/`
+and fixtures inside a project are never modules. It skips symbolic links, hidden
+directories and any `build/` or `src/` directory. A descriptor without a build
+file beside it is an error. Projects without a descriptor, such as API and
+structural projects, are included by the consuming `settings.gradle` under their
+own paths.
+
 `requires.strong` adds implementation dependencies; `requires.weak` adds
 compile-only dependencies. `requires.oneOf` validates that at least one provider
 is selected, without adding a dependency. All references must name known modules.
-The plugin composes `openapi/core.yaml` with selected modules' `openapi.yaml`
-fragments for the `:control-plane` project's resources.
+The plugin composes `openapi/core.yaml` with the `openapi.yaml` fragment in each
+selected module's directory, when present, for the `:control-plane` project's
+resources.
 
 ## Repository boundary
 

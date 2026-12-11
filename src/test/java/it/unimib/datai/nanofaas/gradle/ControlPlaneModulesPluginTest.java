@@ -227,23 +227,25 @@ class ControlPlaneModulesPluginTest {
     }
 
     @Test
-    void rejectsMissingDescriptor() throws IOException {
+    void projectWithoutDescriptorIsNotAModule() throws IOException {
         writeModule("alpha", false, "", "", "", "");
-        Files.createDirectories(projectDir.resolve("platform/modules/missing"));
-        Files.writeString(projectDir.resolve("platform/modules/missing/build.gradle"), "");
+        Files.createDirectories(projectDir.resolve("platform/modules/structural"));
+        Files.writeString(projectDir.resolve("platform/modules/structural/build.gradle"), "");
 
-        failsWith("-PcontrolPlaneModules=none", "missing module.properties");
+        assertThat(run("printSelection", "-PcontrolPlaneModules=all").getOutput()).contains("[alpha]");
+        failsWith("-PcontrolPlaneModules=structural", "Unknown control-plane module(s): [structural]");
     }
 
     @Test
-    void rejectsDescriptorIdMismatch() throws IOException {
+    void descriptorIdNamesTheModuleWhateverItsDirectory() throws IOException {
         writeModule("alpha", false, "", "", "", "");
         Path module = projectDir.resolve("platform/modules/actual");
         Files.createDirectories(module);
         Files.writeString(module.resolve("build.gradle"), "");
         Files.writeString(module.resolve("module.properties"), descriptor("declared", false, "", "", "", ""));
 
-        failsWith("-PcontrolPlaneModules=none", "directory name 'actual' does not match descriptor id 'declared'");
+        assertThat(run("printSelection", "-PcontrolPlaneModules=declared").getOutput()).contains("[declared]");
+        failsWith("-PcontrolPlaneModules=actual", "Unknown control-plane module(s): [actual]");
     }
 
     @Test

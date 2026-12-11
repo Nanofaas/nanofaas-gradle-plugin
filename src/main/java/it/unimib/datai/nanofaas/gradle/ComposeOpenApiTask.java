@@ -31,6 +31,7 @@ public abstract class ComposeOpenApiTask extends DefaultTask {
     @PathSensitive(PathSensitivity.RELATIVE)
     public abstract ConfigurableFileCollection getFragments();
 
+    /** The module owning each fragment, in the order of {@link #getFragments()}: directory names are not IDs. */
     @Input
     public abstract ListProperty<String> getModuleIds();
 
@@ -39,18 +40,15 @@ public abstract class ComposeOpenApiTask extends DefaultTask {
 
     @TaskAction
     void compose() {
-        Map<String, File> fragmentsByModuleId = new LinkedHashMap<>();
-        for (File fragment : getFragments()) {
-            fragmentsByModuleId.put(fragment.getParentFile().getName(), fragment);
+        List<File> files = List.copyOf(getFragments().getFiles());
+        List<String> moduleIds = getModuleIds().get();
+        if (files.size() != moduleIds.size()) {
+            throw new IllegalStateException("OpenAPI fragments " + files + " do not match modules " + moduleIds);
         }
 
         Map<String, Path> fragments = new LinkedHashMap<>();
-        for (String moduleId : getModuleIds().get()) {
-            File fragment = fragmentsByModuleId.get(moduleId);
-            if (fragment == null) {
-                throw new IllegalStateException("No OpenAPI fragment found for module '" + moduleId + "'");
-            }
-            fragments.put(moduleId, fragment.toPath());
+        for (int index = 0; index < moduleIds.size(); index++) {
+            fragments.put(moduleIds.get(index), files.get(index).toPath());
         }
 
         OpenApiComposer.compose(getCoreDocument().get().getAsFile().toPath(), fragments,

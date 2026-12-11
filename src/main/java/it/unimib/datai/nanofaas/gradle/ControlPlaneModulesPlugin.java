@@ -13,13 +13,18 @@ import org.gradle.language.jvm.tasks.ProcessResources;
 import java.io.File;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
+import java.util.regex.Pattern;
 
 public final class ControlPlaneModulesPlugin implements Plugin<Settings> {
 
@@ -29,12 +34,21 @@ public final class ControlPlaneModulesPlugin implements Plugin<Settings> {
     private static final String BUILD_TYPE_PROPERTY = "nanofaasBuildType";
     static final String SELECTED_EXTRA_PROPERTY = "nanofaasSelectedControlPlaneModules";
     private static final String NATIVE_BUILD_EXTRA_PROPERTY = "nanofaasNativeBuildRequested";
+    private static final String MODULE_PROJECT_PREFIX = ":control-plane-modules:";
+    private static final String DESCRIPTOR_FILE = "module.properties";
+    /** Gradle outputs and source/fixture trees: never module roots, even below a container directory. */
+    private static final Set<String> SKIPPED_DIRECTORIES = Set.of("build", "src");
+    private static final Pattern MODULE_ID = Pattern.compile("[a-z0-9]+(-[a-z0-9]+)*");
+    private static final Set<String> RESERVED_SELECTORS = Set.of("none", "all");
 
     @Override
     public void apply(Settings settings) {
         Path modulesRoot = settings.getSettingsDir().toPath().resolve("platform/modules");
         RecipeReader.Document recipe = readRecipe(settings);
-        List<ModuleDescriptor> descriptors = discover(settings, modulesRoot);
+        Map<String, Path> moduleDirectories = new TreeMap<>();
+        List<ModuleDescriptor> descriptors = discover(settings, modulesRoot, moduleDirectories);
+        Set<String> moduleProjectPaths = moduleDirectories.keySet().stream()
+                .map(id -> MODULE_PROJECT_PREFIX + id).collect(java.util.stream.Collectors.toSet());
         List<String> selected;
         boolean nativeBuild;
         if (recipe == null) {
@@ -66,11 +80,11 @@ public final class ControlPlaneModulesPlugin implements Plugin<Settings> {
             if (project.getParent() == null) {
                 RecipeTasks.register(project, recipe);
             }
-            if (project.getPath().startsWith(":control-plane-modules:")) {
+            if (moduleProjectPaths.contains(project.getPath())) {
                 project.getPluginManager().apply(ControlPlaneModuleProjectPlugin.class);
             }
             if (project.getPath().equals(":control-plane")) {
-                configureOpenApiComposition(project, modulesRoot, selected);
+                configureOpenApiComposition(project, moduleDirectories, selected);
             }
         });
         settings.getGradle().getExtensions().getExtraProperties()
@@ -170,11 +184,12 @@ public final class ControlPlaneModulesPlugin implements Plugin<Settings> {
                 .anyMatch(name -> name.contains("nativecompile") || name.contains("nativetest"));
     }
 
-    private static void configureOpenApiComposition(Project project, Path modulesRoot, List<String> selected) {
+    private static void configureOpenApiComposition(Project project, Map<String, Path> moduleDirectories,
+                                                    List<String> selected) {
         List<String> fragmentModuleIds = new ArrayList<>();
         List<File> fragmentFiles = new ArrayList<>();
         for (String moduleId : selected) {
-            File fragment = modulesRoot.resolve(moduleId).resolve("openapi.yaml").toFile();
+            File fragment = moduleDirectories.get(moduleId).resolve("openapi.yaml").toFile();
             if (fragment.isFile()) {
                 fragmentModuleIds.add(moduleId);
                 fragmentFiles.add(fragment);
@@ -197,40 +212,78 @@ public final class ControlPlaneModulesPlugin implements Plugin<Settings> {
                 }));
     }
 
-    private static List<ModuleDescriptor> discover(Settings settings, Path modulesRoot) {
+    /**
+     * Finds every {@code module.properties} beside a build file under {@code platform/modules}, at any depth.
+     * Directories without a build file (such as {@code deployment-provider/}) are containers and are searched;
+     * a directory with a build file is a project and its subdirectories ({@code api/}, {@code src/}, ...) are not.
+     * Symbolic links, hidden directories, {@code build/} and {@code src/} are skipped. Each module is included as
+     * {@code :control-plane-modules:<id>} with its real directory; {@code directories} receives ID to directory.
+     */
+    private static List<ModuleDescriptor> discover(Settings settings, Path modulesRoot, Map<String, Path> directories) {
         if (!Files.isDirectory(modulesRoot)) {
             return List.of();
         }
 
-        List<ModuleDescriptor> descriptors = new ArrayList<>();
-        settings.include(":control-plane-modules");
-        settings.project(":control-plane-modules").setProjectDir(modulesRoot.toFile());
-        try (var directories = Files.list(modulesRoot)) {
-            directories.filter(Files::isDirectory)
-                    .filter(ControlPlaneModulesPlugin::isGradleProject)
-                    .sorted()
-                    .forEach(directory -> {
-                        Path descriptorPath = directory.resolve("module.properties");
-                        if (!Files.isRegularFile(descriptorPath)) {
-                            throw failure("Module directory '" + directory.getFileName()
-                                    + "' is missing module.properties");
+        Map<String, ModuleDescriptor> descriptors = new TreeMap<>();
+        try {
+            Files.walkFileTree(modulesRoot, new SimpleFileVisitor<>() {
+                @Override
+                public FileVisitResult preVisitDirectory(Path directory, BasicFileAttributes attributes) {
+                    if (directory.equals(modulesRoot)) {
+                        return FileVisitResult.CONTINUE;
+                    }
+                    String name = directory.getFileName().toString();
+                    if (name.startsWith(".") || SKIPPED_DIRECTORIES.contains(name)) {
+                        return FileVisitResult.SKIP_SUBTREE;
+                    }
+                    boolean project = isGradleProject(directory);
+                    Path descriptorPath = directory.resolve(DESCRIPTOR_FILE);
+                    if (Files.isRegularFile(descriptorPath)) {
+                        if (!project) {
+                            throw failure("Module descriptor " + relative(settings, descriptorPath)
+                                    + " has no build.gradle or build.gradle.kts beside it");
                         }
-                        ModuleDescriptor descriptor = new ModuleDescriptorReader().read(descriptorPath);
-                        if (!directory.getFileName().toString().equals(descriptor.id())) {
-                            throw failure("Module directory name '" + directory.getFileName()
-                                    + "' does not match descriptor id '" + descriptor.id() + "'");
+                        ModuleDescriptor descriptor = readDescriptor(settings, descriptorPath);
+                        Path previous = directories.putIfAbsent(descriptor.id(), directory);
+                        if (previous != null) {
+                            throw failure("Duplicate control-plane module id '" + descriptor.id() + "' in "
+                                    + relative(settings, previous) + " and " + relative(settings, directory));
                         }
-                        String projectPath = ":control-plane-modules:" + descriptor.id();
-                        settings.include(projectPath);
-                        settings.project(projectPath).setProjectDir(directory.toFile());
-                        descriptors.add(descriptor);
-                    });
-        } catch (GradleException exception) {
-            throw exception;
-        } catch (Exception exception) {
+                        descriptors.put(descriptor.id(), descriptor);
+                    }
+                    return project ? FileVisitResult.SKIP_SUBTREE : FileVisitResult.CONTINUE;
+                }
+            });
+        } catch (IOException exception) {
             throw failure("Cannot discover control-plane modules under " + modulesRoot, exception);
         }
-        return List.copyOf(descriptors);
+
+        settings.include(":control-plane-modules");
+        settings.project(":control-plane-modules").setProjectDir(modulesRoot.toFile());
+        directories.forEach((id, directory) -> {
+            settings.include(MODULE_PROJECT_PREFIX + id);
+            settings.project(MODULE_PROJECT_PREFIX + id).setProjectDir(directory.toFile());
+        });
+        return List.copyOf(descriptors.values());
+    }
+
+    private static ModuleDescriptor readDescriptor(Settings settings, Path descriptorPath) {
+        ModuleDescriptor descriptor;
+        try {
+            descriptor = new ModuleDescriptorReader().read(descriptorPath);
+        } catch (IllegalArgumentException exception) {
+            throw failure("Cannot load control-plane module descriptor " + relative(settings, descriptorPath)
+                    + ": " + exception.getMessage(), exception);
+        }
+        if (!MODULE_ID.matcher(descriptor.id()).matches() || RESERVED_SELECTORS.contains(descriptor.id())) {
+            throw failure("Cannot load control-plane module descriptor " + relative(settings, descriptorPath)
+                    + ": id '" + descriptor.id() + "' is not a single module identifier");
+        }
+        return descriptor;
+    }
+
+    private static Path relative(Settings settings, Path path) {
+        return settings.getSettingsDir().toPath().relativize(path);
     }
 
     private static boolean isGradleProject(Path directory) {
