@@ -15,10 +15,12 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -186,13 +188,11 @@ public final class ControlPlaneModulesPlugin implements Plugin<Settings> {
 
     private static void configureOpenApiComposition(Project project, Map<String, Path> moduleDirectories,
                                                     List<String> selected) {
-        List<String> fragmentModuleIds = new ArrayList<>();
-        List<File> fragmentFiles = new ArrayList<>();
+        Map<File, String> owners = new LinkedHashMap<>();
         for (String moduleId : selected) {
             File fragment = moduleDirectories.get(moduleId).resolve("openapi.yaml").toFile();
             if (fragment.isFile()) {
-                fragmentModuleIds.add(moduleId);
-                fragmentFiles.add(fragment);
+                owners.put(fragment, moduleId);
             }
         }
 
@@ -200,8 +200,9 @@ public final class ControlPlaneModulesPlugin implements Plugin<Settings> {
         TaskProvider<ComposeOpenApiTask> composeTask = project.getTasks().register(
                 "composeControlPlaneOpenApi", ComposeOpenApiTask.class, task -> {
                     task.getCoreDocument().set(project.getRootProject().file("openapi/core.yaml"));
-                    task.getFragments().setFrom(fragmentFiles);
-                    task.getModuleIds().set(fragmentModuleIds);
+                    task.getFragments().setFrom(owners.keySet());
+                    task.getModuleIds().set(owners.values());
+                    task.getDiscoveredOwners().set(owners);
                     task.getOutputFile().set(generatedDir.map(dir -> dir.file("META-INF/resources/openapi.yaml")));
                 });
 
@@ -220,7 +221,7 @@ public final class ControlPlaneModulesPlugin implements Plugin<Settings> {
      * {@code :control-plane-modules:<id>} with its real directory; {@code directories} receives ID to directory.
      */
     private static List<ModuleDescriptor> discover(Settings settings, Path modulesRoot, Map<String, Path> directories) {
-        if (!Files.isDirectory(modulesRoot)) {
+        if (!Files.isDirectory(modulesRoot, LinkOption.NOFOLLOW_LINKS)) {
             return List.of();
         }
 
@@ -238,7 +239,7 @@ public final class ControlPlaneModulesPlugin implements Plugin<Settings> {
                     }
                     boolean project = isGradleProject(directory);
                     Path descriptorPath = directory.resolve(DESCRIPTOR_FILE);
-                    if (Files.isRegularFile(descriptorPath)) {
+                    if (Files.isRegularFile(descriptorPath, LinkOption.NOFOLLOW_LINKS)) {
                         if (!project) {
                             throw failure("Module descriptor " + relative(settings, descriptorPath)
                                     + " has no build.gradle or build.gradle.kts beside it");
@@ -262,7 +263,12 @@ public final class ControlPlaneModulesPlugin implements Plugin<Settings> {
         settings.project(":control-plane-modules").setProjectDir(modulesRoot.toFile());
         directories.forEach((id, directory) -> {
             settings.include(MODULE_PROJECT_PREFIX + id);
-            settings.project(MODULE_PROJECT_PREFIX + id).setProjectDir(directory.toFile());
+            var module = settings.project(MODULE_PROJECT_PREFIX + id);
+            module.setProjectDir(directory.toFile());
+            if (Files.isSymbolicLink(directory.resolve("build.gradle"))) {
+                // Gradle would prefer the linked Groovy script over the regular Kotlin script.
+                module.setBuildFileName("build.gradle.kts");
+            }
         });
         return List.copyOf(descriptors.values());
     }
@@ -287,8 +293,8 @@ public final class ControlPlaneModulesPlugin implements Plugin<Settings> {
     }
 
     private static boolean isGradleProject(Path directory) {
-        return Files.isRegularFile(directory.resolve("build.gradle"))
-                || Files.isRegularFile(directory.resolve("build.gradle.kts"));
+        return Files.isRegularFile(directory.resolve("build.gradle"), LinkOption.NOFOLLOW_LINKS)
+                || Files.isRegularFile(directory.resolve("build.gradle.kts"), LinkOption.NOFOLLOW_LINKS);
     }
 
     private static List<String> select(Settings settings, List<ModuleDescriptor> descriptors) {

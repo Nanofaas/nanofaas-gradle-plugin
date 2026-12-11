@@ -194,6 +194,41 @@ class ModuleLayoutTest {
     }
 
     @Test
+    void ignoresLinkedDescriptorBesideBuildFile() throws IOException {
+        writeFixture(NESTED);
+        write("platform/modules/alias/build.gradle", "");
+        Files.createSymbolicLink(projectDir.resolve("platform/modules/alias/module.properties"),
+                projectDir.resolve("platform/modules/sync-queue/module.properties"));
+
+        assertThat(modulePaths(run("printProjects").getOutput()))
+                .noneMatch(path -> path.endsWith(" -> platform/modules/alias"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"build.gradle", "build.gradle.kts"})
+    void rejectsDescriptorWhenOnlyBuildScriptIsALink(String buildFile) throws IOException {
+        writeFixture(NESTED);
+        write("platform/modules/alias/module.properties", descriptor("alias", true, "", "", ""));
+        Files.createSymbolicLink(projectDir.resolve("platform/modules/alias/" + buildFile),
+                projectDir.resolve("platform/modules/sync-queue/build.gradle"));
+
+        assertThat(fails("help")).contains("platform/modules/alias/module.properties",
+                "has no build.gradle or build.gradle.kts beside it");
+    }
+
+    @Test
+    void usesRegularKotlinScriptWhenGroovyScriptIsALink() throws IOException {
+        writeFixture(NESTED);
+        write("platform/modules/mixed/module.properties", descriptor("mixed", true, "", "", ""));
+        write("platform/modules/mixed/build.gradle.kts", "tasks.register(\"regularKotlinScript\") {}");
+        Files.createSymbolicLink(projectDir.resolve("platform/modules/mixed/build.gradle"),
+                projectDir.resolve("platform/modules/sync-queue/build.gradle"));
+
+        assertThat(run(":control-plane-modules:mixed:regularKotlinScript")
+                .task(":control-plane-modules:mixed:regularKotlinScript")).isNotNull();
+    }
+
+    @Test
     void rejectsDescriptorWithoutBuildFile() throws IOException {
         writeFixture(NESTED);
         write("platform/modules/deployment-provider/orphan/module.properties",
@@ -258,6 +293,42 @@ class ModuleLayoutTest {
         writeSpurious("platform/modules/build/stale", "spurious-stale");
         writeSpurious("platform/modules/.gradle/cache", "spurious-cache");
         writeSpurious("platform/modules/deployment-provider/src/test/resources/fixture", "spurious-container-fixture");
+    }
+
+    @Test
+    void swappingTwoFragmentContentsInvalidatesComposition() throws IOException {
+        writeFixture(NESTED);
+        Path k8s = projectDir.resolve("platform/modules/" + NESTED + "/openapi.yaml");
+        Path sync = projectDir.resolve("platform/modules/sync-queue/openapi.yaml");
+        String task = ":control-plane:composeControlPlaneOpenApi";
+        run(task);
+        String before = Files.readString(projectDir.resolve(OUTPUT));
+        String k8sContents = Files.readString(k8s);
+        Files.writeString(k8s, Files.readString(sync));
+        Files.writeString(sync, k8sContents);
+
+        assertThat(run(task).task(task).getOutcome()).isEqualTo(SUCCESS);
+        assertThat(Files.readString(projectDir.resolve(OUTPUT))).isNotEqualTo(before);
+    }
+
+    @Test
+    void manuallyConfiguredFlatTaskSelectsFragmentsById() throws IOException {
+        writeFixture(FLAT);
+        write("platform/control-plane/build.gradle", """
+                plugins { id 'java' }
+                tasks.register('bootJar', Jar)
+                tasks.register('customOpenApi', it.unimib.datai.nanofaas.gradle.ComposeOpenApiTask) {
+                    coreDocument = rootProject.file('openapi/core.yaml')
+                    fragments.from(rootProject.file('platform/modules/k8s-deployment-provider/openapi.yaml'),
+                                   rootProject.file('platform/modules/sync-queue/openapi.yaml'))
+                    moduleIds.set(['sync-queue'])
+                    outputFile = layout.buildDirectory.file('flat.yaml')
+                }
+                """);
+
+        run(":control-plane:customOpenApi");
+        assertThat(projectDir.resolve("platform/control-plane/build/flat.yaml")).content()
+                .contains("/sync").doesNotContain("/k8s-backend");
     }
 
     private void writeModule(String directory, String id, boolean defaultEnabled, String strong, String weak,

@@ -7,7 +7,7 @@ conflicts, composes OpenAPI documents, and validates and assembles YAML recipes.
 - Repository: `Nanofaas/nanofaas-gradle-plugin`
 - Plugin ID: `io.github.nanofaas.build`
 - Implementation artifact: `io.github.nanofaas:nanofaas-gradle-plugin`
-- Release: `0.1.4`
+- Release: `0.1.5`
 - Requirements: **Java 25**, **Gradle 9.7.1** (the included wrapper).
 - License: [MIT](LICENSE).
 
@@ -20,7 +20,7 @@ remain unchanged. The new ID requires its own Portal approval.
 
 ## Apply the plugin
 
-Apply version `0.1.4` from the Gradle Plugin Portal in
+Apply version `0.1.5` from the Gradle Plugin Portal in
 **`settings.gradle`**, before the project includes:
 
 ```groovy
@@ -32,7 +32,7 @@ pluginManagement {
 }
 
 plugins {
-    id 'io.github.nanofaas.build' version '0.1.4'
+    id 'io.github.nanofaas.build' version '0.1.5'
 }
 ```
 
@@ -61,7 +61,7 @@ Validating a recipe and building a JVM artifact need no Docker daemon or GraalVM
 Create `recipes/tutorial.yaml`:
 
 ```yaml
-# yaml-language-server: $schema=https://raw.githubusercontent.com/Nanofaas/nanofaas-gradle-plugin/v0.1.4/src/main/resources/recipes/recipe-v2.schema.json
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Nanofaas/nanofaas-gradle-plugin/v0.1.5/src/main/resources/recipes/recipe-v2.schema.json
 schemaVersion: 2
 name: tutorial
 controlPlane:
@@ -200,6 +200,11 @@ platform/modules/
   execution-runtime/build.gradle  # no descriptor: a project, not a module
 ```
 
+When upgrading a flat layout from 0.1.4, check IDs previously used with
+`-PcontrolPlaneModules` or `NANOFAAS_CONTROL_PLANE_MODULES`. For example, change
+`metrics_v2` to `metrics-v2` in the descriptor, module references, selectors
+and Gradle project paths. The directory can keep its original name.
+
 Discovery descends only through directories without a build file. It stops at
 each Gradle project after reading its root `module.properties`, so `api/`, `src/`
 and fixtures inside a project are never modules. It skips symbolic links, hidden
@@ -292,8 +297,8 @@ For a release, set `version` in `gradle.properties`, commit and push the changes
 then push a matching version tag:
 
 ```bash
-git tag v0.1.4
-git push origin v0.1.4
+git tag v0.1.5
+git push origin v0.1.5
 ```
 
 The workflow rejects a tag whose version differs from `gradle.properties`, checks
