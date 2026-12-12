@@ -17,6 +17,25 @@ public final class ModuleDescriptorReader {
             "requires.oneOf", "conflicts");
 
     public ModuleDescriptor read(Path path) {
+        return parse(load(path));
+    }
+
+    ModuleDescriptor readExternal(Path path, String version, String core) {
+        Properties properties = load(path);
+        if (!"2".equals(properties.getProperty("schemaVersion"))) {
+            throw invalid("external modules require schemaVersion=2");
+        }
+        if (!version.equals(required(properties, "version"))) {
+            throw invalid("expected exact version " + version + " in " + path);
+        }
+        JavaSelection.checkCompatibility(core, required(properties, "requires.core"));
+        properties.remove("version");
+        properties.remove("requires.core");
+        properties.setProperty("schemaVersion", "1");
+        return parse(properties);
+    }
+
+    private static Properties load(Path path) {
         Properties properties = new Properties();
         try (Reader reader = Files.newBufferedReader(path)) {
             properties.load(reader);
@@ -24,6 +43,10 @@ public final class ModuleDescriptorReader {
             throw new IllegalArgumentException("Cannot read module descriptor " + path, exception);
         }
 
+        return properties;
+    }
+
+    private static ModuleDescriptor parse(Properties properties) {
         for (String property : properties.stringPropertyNames()) {
             if (!KNOWN_PROPERTIES.contains(property)) {
                 throw invalid("unknown property '" + property + "'");

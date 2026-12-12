@@ -15,6 +15,8 @@ public final class ControlPlaneModuleProjectPlugin implements Plugin<Project> {
                 .map(Boolean::parseBoolean).getOrElse(false)) {
             return;
         }
+        JavaSelection selection = JavaSelection.of(project.getRootProject());
+        if (selection != null && selection.modules().get(project.getName()).source() != null) return;
         ModuleDescriptor descriptor = new ModuleDescriptorReader()
                 .read(Path.of(project.getProjectDir().toURI()).resolve("module.properties"));
         AtomicBoolean configured = new AtomicBoolean();
@@ -33,6 +35,9 @@ public final class ControlPlaneModuleProjectPlugin implements Plugin<Project> {
     }
 
     private static void addDependency(Project project, String configuration, String moduleId) {
+        if (configuration.equals("compileOnly") && project.findProject(":control-plane-modules:" + moduleId) == null) {
+            return;
+        }
         project.getDependencies().add(configuration,
                 project.project(":control-plane-modules:" + moduleId));
     }
