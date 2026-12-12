@@ -2,6 +2,8 @@ package it.unimib.datai.nanofaas.gradle;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.gradle.api.GradleException;
 import org.gradle.api.Project;
 import org.gradle.process.ExecOperations;
@@ -11,12 +13,15 @@ import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.util.HashSet;
 import java.security.DigestInputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /** Hands the Rust control-plane build to xtask and prepares its image build context. */
 final class RecipeRust {
@@ -27,11 +32,16 @@ final class RecipeRust {
     private static final String STAGE_ROOTFS = "scripts/stage-control-plane-rootfs.sh";
 
     private final Path checkout;
-    private final List<String> modules;
+    private final List<JsonNode> moduleSources;
+    private final List<String> moduleIds;
+    private final List<String> manifestModules;
+    private final List<ManifestSource> manifestSources;
+    private final String rustVersion;
+    private final Path recipeDirectory;
     private final String profile;
     private final List<String> args;
 
-    RecipeRust(Project project, RecipeReader.Document recipe, List<String> modules) {
+    RecipeRust(Project project, RecipeReader.Document recipe) {
         Object property = project.findProperty("nanofaasRustDir");
         Path root = project.getRootDir().toPath();
         checkout = root.resolve(property == null ? "../nanofaas-rust" : property.toString()).normalize();
@@ -39,7 +49,31 @@ final class RecipeRust {
             throw RecipeReader.failure(recipe.source(), "cannot find the Rust xtask in " + checkout
                     + "; set -PnanofaasRustDir to the Rust checkout");
         }
-        this.modules = modules;
+        rustVersion = workspaceVersion(checkout.resolve("Cargo.toml"), recipe.source());
+        recipeDirectory = recipe.source().toAbsolutePath().normalize().getParent();
+        List<JsonNode> sources = new ArrayList<>();
+        List<String> ids = new ArrayList<>();
+        List<String> identities = new ArrayList<>();
+        List<ManifestSource> expectedSources = new ArrayList<>();
+        HashSet<String> seen = new HashSet<>();
+        for (JsonNode source : recipe.data().at("/controlPlane/modules")) {
+            sources.add(source.deepCopy());
+            String id = source.isTextual() ? source.asText() : source.path("id").asText();
+            ids.add(id);
+            String identity = identity(source, recipeDirectory);
+            if (!seen.add(identity)) {
+                throw RecipeReader.failure(recipe.source(), "controlPlane.modules contains duplicate source " + identity);
+            }
+            identities.add(identity);
+            String origin = source.isTextual() ? "official" : origin(source, recipeDirectory);
+            String version = source.isTextual() ? rustVersion : source.path("version").asText();
+            expectedSources.add(new ManifestSource(identity, id, origin, version, source.isTextual()));
+        }
+        moduleSources = List.copyOf(sources);
+        moduleIds = ids.stream().sorted().toList();
+        manifestModules = identities.stream().sorted().toList();
+        manifestSources = expectedSources.stream()
+                .sorted(java.util.Comparator.comparing(ManifestSource::identity)).toList();
         profile = recipe.data().at("/controlPlane/build/profile").asText("release");
         JsonNode configuredArgs = recipe.data().at("/controlPlane/args");
         List<String> values = new ArrayList<>();
@@ -56,7 +90,7 @@ final class RecipeRust {
     }
 
     void assemble(ExecOperations exec, Path directory, Path scratch, boolean image) {
-        xtask(exec, List.of("build"), "--profile", profile, "--output", directory.toString());
+        xtask(exec, List.of("build"), "--profile", profile, "--output", directory.toString(), "--verify");
         JsonNode manifest = readVerifiedManifest(directory);
         Path rootfs = directory.resolve("rootfs");
         Path binary = rootfs.resolve("bin/nanofaas");
@@ -94,8 +128,9 @@ final class RecipeRust {
                     || !manifest.path("lockfileSha256").asText().matches("[0-9a-f]{64}")
                     || !manifest.path("profile").asText().equals(profile)
                     || !manifest.path("target").isTextual() || manifest.path("target").asText().isBlank()
-                    || !manifest.path("requestedModules").equals(JSON.valueToTree(modules))
-                    || !manifest.path("effectiveModules").equals(JSON.valueToTree(modules))
+                    || !manifest.path("requestedModules").equals(JSON.valueToTree(manifestModules))
+                    || !manifest.path("effectiveModules").equals(JSON.valueToTree(manifestModules))
+                    || !validModuleSources(manifest, manifest.path("sourceCommit").asText())
                     || !Files.isRegularFile(binary) || !Files.isExecutable(binary)
                     || !manifest.path("binarySha256").asText().equals(sha256(binary))) {
                 throw new GradleException("Rust artifact manifest or executable does not match the recipe: " + directory);
@@ -106,16 +141,141 @@ final class RecipeRust {
         }
     }
 
+    private boolean validModuleSources(JsonNode manifest, String sourceCommit) {
+        JsonNode rows = manifest.path("moduleSources");
+        if (!rows.isArray() || rows.size() != manifestSources.size()) {
+            return false;
+        }
+        for (int index = 0; index < manifestSources.size(); index++) {
+            ManifestSource expected = manifestSources.get(index);
+            JsonNode actual = rows.get(index);
+            String revision = actual.path("revision").asText();
+            if (!actual.isObject()
+                    || !actual.path("id").asText().equals(expected.id())
+                    || !actual.path("origin").asText().equals(expected.origin())
+                    || !actual.path("version").asText().equals(expected.version())
+                    || (expected.official()
+                        ? !revision.equals(sourceCommit)
+                        : !revision.matches("[0-9a-f]{64}"))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private record ManifestSource(String identity, String id, String origin, String version, boolean official) { }
+
+    private static String workspaceVersion(Path manifest, Path recipe) {
+        try {
+            String text = Files.readString(manifest);
+            Matcher section = Pattern.compile("(?ms)^\\[workspace\\.package\\]\\s*(.*?)(?m)^\\[").matcher(text + "\n[");
+            if (!section.find()) {
+                throw RecipeReader.failure(recipe, "Rust workspace Cargo.toml has no [workspace.package] section");
+            }
+            Matcher version = Pattern.compile("(?m)^\\s*version\\s*=\\s*\"([^\"]+)\"\\s*$").matcher(section.group(1));
+            if (!version.find()) {
+                throw RecipeReader.failure(recipe, "Rust workspace package version is missing");
+            }
+            return version.group(1);
+        } catch (IOException exception) {
+            throw new GradleException("Cannot read Rust workspace package version from " + manifest, exception);
+        }
+    }
+
     private void xtask(ExecOperations exec, List<String> command, String... tail) {
         String cargo = System.getenv().getOrDefault("CARGO", "cargo");
         List<String> args = new ArrayList<>(List.of(cargo, "run", "-p", "xtask", "--locked", "--"));
         args.addAll(command);
-        args.addAll(modules.isEmpty() ? List.of("--preset", "core") : List.of("--modules", String.join(",", modules)));
-        args.addAll(List.of(tail));
-        exec.exec(spec -> {
-            spec.setWorkingDir(checkout.toFile());
-            spec.commandLine(args);
-        });
+        Path selection = null;
+        try {
+            if (moduleSources.stream().anyMatch(JsonNode::isObject)) {
+                selection = Files.createTempFile("nanofaas-module-sources-", ".json");
+                ArrayNode json = JSON.createArrayNode();
+                for (JsonNode module : moduleSources) {
+                    JsonNode resolved = module.deepCopy();
+                    if (resolved.isObject() && resolved.has("path")) {
+                        Path source = Path.of(resolved.path("path").asText());
+                        Path absolute = canonicalOrAbsolute(source.isAbsolute() ? source : recipeDirectory.resolve(source));
+                        ((ObjectNode) resolved).put("path", absolute.toString());
+                    }
+                    json.add(resolved);
+                }
+                Files.writeString(selection, JSON.writeValueAsString(json) + "\n");
+                args.add("--module-sources-file");
+                args.add(selection.toString());
+            } else {
+                args.addAll(moduleIds.isEmpty() ? List.of("--preset", "core")
+                        : List.of("--modules", String.join(",", moduleIds)));
+            }
+            args.addAll(List.of(tail));
+            exec.exec(spec -> {
+                spec.setWorkingDir(checkout.toFile());
+                spec.commandLine(args);
+            });
+        } catch (IOException exception) {
+            throw new GradleException("Cannot prepare Rust module sources from recipe " + recipeDirectory, exception);
+        } finally {
+            if (selection != null) {
+                try {
+                    Files.deleteIfExists(selection);
+                } catch (IOException ignored) {
+                    // The file contains source locations only and is outside the project checkout.
+                }
+            }
+        }
+    }
+
+    static String identity(JsonNode source, Path recipeDirectory) {
+        if (source.isTextual()) {
+            return source.asText();
+        }
+        String id = source.path("id").asText();
+        if (source.has("path")) {
+            Path path = Path.of(source.path("path").asText());
+            return id + "@" + canonicalOrAbsolute(path.isAbsolute() ? path : recipeDirectory.resolve(path));
+        }
+        if (source.has("git")) {
+            return id + "@" + redactGitOrigin(source.path("git").asText())
+                    + (source.has("subdir") ? "#" + source.path("subdir").asText() : "");
+        }
+        return id + "@" + source.path("registry").asText() + "/" + source.path("package").asText();
+    }
+
+    private static String origin(JsonNode source, Path recipeDirectory) {
+        if (source.has("path")) {
+            Path path = Path.of(source.path("path").asText());
+            return canonicalOrAbsolute(path.isAbsolute() ? path : recipeDirectory.resolve(path)).toString();
+        }
+        if (source.has("git")) {
+            return redactGitOrigin(source.path("git").asText())
+                    + (source.has("subdir") ? "#" + source.path("subdir").asText() : "");
+        }
+        return source.path("registry").asText() + "/" + source.path("package").asText();
+    }
+
+    private static String redactGitOrigin(String url) {
+        String withoutQuery = url.split("[?#]", 2)[0];
+        int scheme = withoutQuery.indexOf("://");
+        if (scheme >= 0) {
+            int authorityStart = scheme + 3;
+            int pathStart = withoutQuery.indexOf('/', authorityStart);
+            if (pathStart < 0) pathStart = withoutQuery.length();
+            String authority = withoutQuery.substring(authorityStart, pathStart);
+            int user = authority.lastIndexOf('@');
+            String host = user >= 0 ? authority.substring(user + 1) : authority;
+            return withoutQuery.substring(0, authorityStart) + host + withoutQuery.substring(pathStart);
+        }
+        int user = withoutQuery.lastIndexOf('@');
+        return user >= 0 ? withoutQuery.substring(user + 1) : withoutQuery;
+    }
+
+    private static Path canonicalOrAbsolute(Path path) {
+        Path absolute = path.normalize().toAbsolutePath();
+        try {
+            return Files.exists(absolute) ? absolute.toRealPath() : absolute;
+        } catch (IOException exception) {
+            throw new GradleException("Cannot resolve Rust module source path " + absolute, exception);
+        }
     }
 
     private static String sha256(Path path) throws IOException {

@@ -124,7 +124,7 @@ final class RecipeArtifacts {
 
         RecipeTasks.Target rustTarget = targets.stream().filter(RecipeTasks.Target::rustControlPlane)
                 .findFirst().orElse(null);
-        RecipeRust rust = rustTarget == null ? null : new RecipeRust(root, recipe, modules);
+        RecipeRust rust = rustTarget == null ? null : new RecipeRust(root, recipe);
         TaskProvider<Task> validateRust = rust == null ? null : root.getTasks().register("validateRustRecipe", task -> {
             task.setDescription("Validates the Rust control-plane module selection with xtask.");
             task.doLast(ignored -> rust.validate(services.getExec()));
