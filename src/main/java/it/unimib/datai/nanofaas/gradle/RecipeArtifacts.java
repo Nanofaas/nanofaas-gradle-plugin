@@ -70,12 +70,49 @@ final class RecipeArtifacts {
     static void register(Project root, RecipeReader.Document recipe, List<RecipeTasks.Target> targets,
                          List<String> modules) {
         Path rootDir = realPath(root.getRootDir().toPath());
+        Services services = root.getObjects().newInstance(Services.class);
         Path output = RecipeOutput.resolve(rootDir, root.findProperty("recipeOutput"),
                 root.getLayout().getBuildDirectory().dir("recipes/" + recipe.data().get("name").asText())
                         .get().getAsFile().toPath());
+        Project cliProject = root.findProject(":nanofaas-cli");
+        boolean javaRecipe = targets.stream().noneMatch(RecipeTasks.Target::rustControlPlane);
+        TaskProvider<Task> cliDistZip = javaRecipe && cliProject != null
+                && cliProject.getTasks().getNames().contains("distZip")
+                ? cliProject.getTasks().named("distZip") : null;
+        Path cliOutput = root.getLayout().getBuildDirectory().dir("recipe-cli/" + recipe.data().get("name").asText())
+                .get().getAsFile().toPath();
+        root.getTasks().register("assembleRecipeCli", task -> {
+            task.setGroup("distribution");
+            task.setDescription("Builds the Java CLI distribution for the recipe-selected control-plane modules.");
+            if (cliDistZip != null) {
+                task.dependsOn(cliDistZip);
+                task.doLast(ignored -> {
+                    Path zip = cliDistZip.get().getOutputs().getFiles().getSingleFile().toPath();
+                    RecipeOutput.claim(recipe.source(), cliOutput, rootDir);
+                    try {
+                        Files.copy(zip, cliOutput.resolve(zip.getFileName()), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                        ObjectNode report = report(recipe, List.of(), modules,
+                                source(services.getExec(), rootDir, cliOutput), Map.of());
+                        addCliComponent(report, cliOutput, zip.getFileName().toString());
+                        writeReport(cliOutput.resolve(REPORT), report);
+                    } catch (IOException exception) {
+                        throw new GradleException("Cannot assemble CLI recipe artifact", exception);
+                    }
+                });
+            } else {
+                task.doFirst(ignored -> { throw RecipeReader.failure(recipe.source(),
+                        "assembleRecipeCli requires a Java control-plane recipe and project :nanofaas-cli"); });
+            }
+        });
+        boolean includeCli = recipe.data().path("cli").isObject();
+        if (includeCli && !javaRecipe) {
+            throw RecipeReader.failure(recipe.source(), "cli requires a Java control plane");
+        }
+        if (includeCli && cliDistZip == null) {
+            throw RecipeReader.failure(recipe.source(), "cli requires project :nanofaas-cli");
+        }
         Object dockerProperty = root.findProperty("recipeDocker");
         String docker = dockerProperty == null ? "docker" : dockerProperty.toString();
-        Services services = root.getObjects().newInstance(Services.class);
         List<String> platforms = RecipeBuildx.platforms(recipe.data());
         boolean provenance = RecipeBuildx.provenance(recipe.data());
         Object builderProperty = root.findProperty("recipeBuilder");
@@ -119,6 +156,10 @@ final class RecipeArtifacts {
             sync.dependsOn(clean);
             sync.into(output);
             sync.preserve(filter -> filter.include(RecipeOutput.MARKER));
+            if (includeCli && cliDistZip != null) {
+                sync.dependsOn(cliDistZip);
+                sync.from(cliDistZip, spec -> spec.into("cli"));
+            }
             // Sync deletes whatever it did not copy: check ownership here too, for -x cleanRecipe.
             sync.doFirst(ignored -> RecipeOutput.requireOwned(recipe.source(), output, rootDir));
             targets.stream().filter(target -> target.task() != null && !target.containerBuilt())
@@ -232,6 +273,10 @@ final class RecipeArtifacts {
             task.doLast(ignored -> {
                 ObjectNode distribution = report(recipe, targets, modules,
                         source(services.getExec(), rootDir, output), imageIds);
+                if (includeCli) {
+                    Path zip = cliDistZip.get().getOutputs().getFiles().getSingleFile().toPath();
+                    addCliComponent(distribution, output, "cli/" + zip.getFileName());
+                }
                 if (rust != null) {
                     JsonNode manifest = rust.readVerifiedManifest(output.resolve(rustTarget.stagingDir()));
                     for (JsonNode node : distribution.path("components")) {
@@ -591,6 +636,16 @@ final class RecipeArtifacts {
                     + " another with -PrecipeBuilder=<name>, add a node for them (docker buildx create --append), or"
                     + " install QEMU emulation (docker run --privileged --rm tonistiigi/binfmt --install all);"
                     + " native images under emulation are very slow");
+        }
+    }
+
+    private static void addCliComponent(ObjectNode report, Path output, String artifact) {
+        try {
+            report.withArray("components").addObject().put("kind", "cli").put("name", "nanofaas-cli")
+                    .put("sdk", "java").put("mode", "jvm").put("artifact", artifact)
+                    .put("sizeBytes", Files.size(output.resolve(artifact))).putNull("image");
+        } catch (IOException exception) {
+            throw new GradleException("Cannot read staged CLI archive size", exception);
         }
     }
 

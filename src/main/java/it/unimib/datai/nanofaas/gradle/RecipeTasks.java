@@ -188,16 +188,23 @@ final class RecipeTasks {
 
         resolveComponents(data.path("functions"), "functions", "function", catalog(), images, resolved);
         resolveComponents(data.path("services"), "services", "service", serviceCatalog(), images, resolved);
-        List<String> platforms = RecipeBuildx.platforms(data);
-        for (Target target : resolved) {
-            String problem = hostProblem(System.getProperty("os.name"), target, recipe.declaredVersion());
-            if (problem == null) {
-                problem = RecipeBuildx.platformProblem(System.getProperty("os.arch"), platforms, target);
+        // A CLI build can run alongside clean or tests on a different host from the server.
+        root.getGradle().getTaskGraph().whenReady(graph -> {
+            if (graph.hasTask(":assembleRecipeCli") && !graph.hasTask(":validateRecipe")
+                    && !graph.hasTask(":stageRecipe") && !graph.hasTask(":assembleRecipe")) {
+                return;
             }
-            if (problem != null) {
-                throw fail(target.field() + ".container.image: " + problem);
+            List<String> platforms = RecipeBuildx.platforms(data);
+            for (Target target : resolved) {
+                String problem = hostProblem(System.getProperty("os.name"), target, recipe.declaredVersion());
+                if (problem == null) {
+                    problem = RecipeBuildx.platformProblem(System.getProperty("os.arch"), platforms, target);
+                }
+                if (problem != null) {
+                    throw fail(target.field() + ".container.image: " + problem);
+                }
             }
-        }
+        });
         return List.copyOf(resolved);
     }
 
@@ -307,6 +314,9 @@ final class RecipeTasks {
                 + " (sha256 " + recipe.sourceSha256() + ")");
         System.out.println("Tag: " + recipe.effectiveTag());
         System.out.println("Control-plane modules: " + (modules.isEmpty() ? "(core only)" : String.join(", ", modules)));
+        if (recipe.data().path("cli").isObject()) {
+            System.out.println("CLI artifact: :nanofaas-cli:distZip (included in full assembly)");
+        }
         List<String> platforms = RecipeBuildx.platforms(recipe.data());
         String buildx = platforms == null ? "" : " (docker buildx build --platform " + String.join(",", platforms)
                 + ", provenance: " + (RecipeBuildx.provenance(recipe.data()) ? "max" : "off") + ")";

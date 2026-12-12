@@ -34,6 +34,7 @@
       "if": {"required": ["provenance"], "properties": {"provenance": {"const": true}}},
       "then": {"required": ["platforms"]}
     },
+    "cli": {"$ref": "#/$defs/cli"},
     "controlPlane": {
       "type": "object",
       "additionalProperties": false,
@@ -67,6 +68,12 @@
     }
   },
   "$defs": {
+    "cli": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["build"],
+      "properties": {"build": {"type": "object", "additionalProperties": false, "required": ["mode"], "properties": {"mode": {"const": "jvm"}}}}
+    },
     "slug": {
       "type": "string",
       "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*(?![\\s\\S])"

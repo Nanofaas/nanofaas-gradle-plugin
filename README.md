@@ -113,6 +113,27 @@ Use `-PrecipeTag=<tag>` to replace the image tag in CI. Native recipes use
 The complete [recipe guide](https://github.com/Nanofaas/nanofaas/blob/main/docs/recipes.md)
 covers functions, services, native options, buildx and output ownership.
 
+## Build the Java CLI from a recipe
+
+In a NanoFaaS checkout that supports client contributions, run
+`./gradlew assembleRecipeCli -Precipe=recipes/one-shot-local-jvm.yaml`.
+The plugin uses the validated Java module selection and packages
+`:nanofaas-cli:distZip` under `build/recipe-cli/<name>/`. This target does not
+build images, functions, services or the control plane. Server platform checks
+still apply to validation and full assembly.
+
+To include the same ZIP in `assembleRecipe`, add this top-level field to a v2
+Java recipe.
+
+```yaml
+cli:
+  build: {mode: jvm}
+```
+
+Both modes record the CLI in `distribution.json` under `components` with
+`kind: cli`, the ZIP path relative to the report, its size in bytes and a null
+image. Full assembly stages the ZIP in `cli/` and omits it by default.
+
 ## Rust control plane in a mixed recipe (0.1.4)
 
 Use `schemaVersion: 2` and `controlPlane.build.mode: rust`. The plugin
