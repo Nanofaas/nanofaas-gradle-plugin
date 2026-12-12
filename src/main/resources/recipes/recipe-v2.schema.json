@@ -44,7 +44,7 @@
           "description": "Exact optional module selection; [] selects only the core.",
           "type": "array",
           "uniqueItems": true,
-          "items": {"$ref": "#/$defs/slug"}
+          "items": {"$ref": "#/$defs/rustModuleSource"}
         },
         "build": {"$ref": "#/$defs/controlPlaneBuild"},
         "jvm": {"$ref": "#/$defs/jvm"},
@@ -56,7 +56,14 @@
         "args": {"$ref": "#/$defs/rustArgs"}
       },
       "$ref": "#/$defs/nativeHasNoJvm",
-      "allOf": [{"$ref": "#/$defs/rustHasNoJavaFields"}]
+      "allOf": [
+        {"$ref": "#/$defs/rustHasNoJavaFields"},
+        {
+          "if": {"required": ["build"], "properties": {"build": {"required": ["mode"], "properties": {"mode": {"const": "rust"}}}}},
+          "then": {"properties": {"modules": {"items": {"$ref": "#/$defs/rustModuleSource"}}}},
+          "else": {"properties": {"modules": {"items": {"$ref": "#/$defs/slug"}}}}
+        }
+      ]
     },
     "functions": {
       "type": "array",
@@ -77,6 +84,59 @@
     "slug": {
       "type": "string",
       "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*(?![\\s\\S])"
+    },
+    "rustModuleSource": {
+      "description": "A conventional local module ID, or an explicitly sourced Rust module.",
+      "oneOf": [
+        {"$ref": "#/$defs/slug"},
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "path", "version"],
+          "properties": {
+            "id": {"$ref": "#/$defs/slug"},
+            "path": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "^(?!/)(?![A-Za-z]:[\\\\/])",
+              "not": {"pattern": "[\\u0000\\n\\r]"}
+            },
+            "version": {"$ref": "#/$defs/moduleVersion"}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "git", "rev", "version"],
+          "properties": {
+            "id": {"$ref": "#/$defs/slug"},
+            "git": {
+              "type": "string",
+              "format": "uri",
+              "minLength": 1,
+              "pattern": "^(?![A-Za-z][A-Za-z0-9+.-]*://[^/?#]*:[^/?#]*@)(?![^?#]*[?#])"
+            },
+            "rev": {"type": "string", "pattern": "^[0-9a-f]{40}(?![\\s\\S])"},
+            "subdir": {"type": "string", "minLength": 1, "not": {"pattern": "[\\u0000\\n\\r]"}},
+            "version": {"$ref": "#/$defs/moduleVersion"}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "registry", "package", "version"],
+          "properties": {
+            "id": {"$ref": "#/$defs/slug"},
+            "registry": {"type": "string", "minLength": 1},
+            "package": {"$ref": "#/$defs/slug"},
+            "version": {"$ref": "#/$defs/moduleVersion"}
+          }
+        }
+      ]
+    },
+    "moduleVersion": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+(?:-[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?(?![\\s\\S])"
     },
     "tag": {
       "type": "string",

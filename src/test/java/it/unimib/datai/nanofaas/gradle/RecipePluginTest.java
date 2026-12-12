@@ -852,7 +852,10 @@ class RecipePluginTest {
         recipe(V2_HEADER + """
                 registry: {repository: registry.example:5000/team, tag: rust}
                 controlPlane:
-                  modules: [rust-only, alpha]
+                  modules:
+                    - rust-only
+                    - alpha
+                    - {id: git-addon, git: ssh://git@example.org/addon.git, rev: 0123456789012345678901234567890123456789, version: "1.4.0"}
                   build: {mode: rust, profile: dev}
                   container: {image: control-plane}
                   args: ["--listen", "0.0.0.0:9090", "--management-listen=0.0.0.0:9091"]
@@ -869,7 +872,7 @@ class RecipePluginTest {
         JsonNode distribution = report();
         JsonNode controlPlane = distribution.at("/components/0");
         String reference = "registry.example:5000/team/control-plane:rust";
-        assertThat(distribution.path("modules").toString()).isEqualTo("[\"alpha\",\"rust-only\"]");
+        assertThat(distribution.path("modules").toString()).isEqualTo("[\"alpha\",\"git-addon\",\"rust-only\"]");
         assertThat(controlPlane.path("sdk").asText()).isEqualTo("rust");
         assertThat(controlPlane.path("mode").asText()).isEqualTo("rust");
         assertThat(controlPlane.at("/rust/profile").asText()).isEqualTo("dev");
@@ -886,8 +889,13 @@ class RecipePluginTest {
         assertThat(dockerCalls()).contains(List.of("push", reference),
                 List.of("push", "registry.example:5000/team/word-stats:rust"));
         assertThat(projectDir.resolve("rust-checkout/cargo.log")).content()
-                .contains("run -p xtask --locked -- modules validate --modules alpha,rust-only")
-                .contains("run -p xtask --locked -- build --modules alpha,rust-only --profile dev");
+                .contains("run -p xtask --locked -- modules validate --module-sources-file")
+                .contains("run -p xtask --locked -- build --module-sources-file")
+                .contains("--profile dev --output")
+                .contains("--verify");
+        String selection = "[\"rust-only\",\"alpha\",{\"id\":\"git-addon\",\"git\":\"ssh://git@example.org/addon.git\",\"rev\":\"0123456789012345678901234567890123456789\",\"version\":\"1.4.0\"}]";
+        assertThat(Files.readAllLines(projectDir.resolve("rust-checkout/module-sources.log")))
+                .containsExactly(selection, selection);
     }
 
     @Test
@@ -911,6 +919,47 @@ class RecipePluginTest {
                 .contains("Rust artifact manifest or executable does not match the recipe");
         assertThat(projectDir.resolve("build/recipes/demo/distribution.json")).doesNotExist();
         assertThat(projectDir.resolve("docker.log")).doesNotExist();
+    }
+
+    @Test
+    void rejectsRustManifestWithWrongExternalOrigin() throws IOException {
+        assertExternalManifestRejected("origin");
+    }
+
+    @Test
+    void rejectsRustManifestWithWrongExternalVersion() throws IOException {
+        assertExternalManifestRejected("version");
+    }
+
+    @Test
+    void rejectsRustManifestWithMalformedExternalRevision() throws IOException {
+        assertExternalManifestRejected("revision");
+    }
+
+    @Test
+    void rejectsRustManifestWithWrongRequestedModules() throws IOException {
+        assertExternalManifestRejected("requested");
+    }
+
+    @Test
+    void rejectsRustManifestWithWrongEffectiveModules() throws IOException {
+        assertExternalManifestRejected("effective");
+    }
+
+    private void assertExternalManifestRejected(String mutation) throws IOException {
+        recipe(V2_HEADER + """
+                controlPlane:
+                  modules:
+                    - rust-only
+                    - alpha
+                    - {id: git-addon, git: ssh://git@example.org/addon.git, rev: 0123456789012345678901234567890123456789, version: "1.4.0"}
+                  build: {mode: rust, profile: dev}
+                """);
+        Path cargo = rustCargo();
+        assertThat(runner("assembleRecipe", "-Precipe=recipe.yaml", "-PnanofaasRustDir=rust-checkout", docker())
+                .withEnvironment(Map.of("CARGO", cargo.toString(), "BAD_MANIFEST_SOURCE", mutation))
+                .buildAndFail().getOutput())
+                .contains("Rust artifact manifest or executable does not match the recipe");
     }
 
     @Test
@@ -943,15 +992,37 @@ class RecipePluginTest {
     }
 
     private Path rustCargo() throws IOException {
+        write("rust-checkout/Cargo.toml", "[workspace.package]\nversion = \"0.1.0\"\n");
         write("rust-checkout/xtask/Cargo.toml", "");
         write("rust-checkout/scripts/stage-control-plane-rootfs.sh", "#!/bin/sh\ntest -x \"$1/bin/nanofaas\"\n");
         write("rust-checkout/cargo", SCRIPT_HEADER + """
                 set -eu
                 printf '%s\\n' "$*" >> cargo.log
                 shift 5
-                if [ "$1" = modules ]; then exit 0; fi
+                if [ "$1" = modules ]; then
+                    if [ "$3" = --module-sources-file ]; then cat "$4" >> module-sources.log; fi
+                    exit 0
+                fi
                 test "$1" = build
-                if [ "$2" = --preset ]; then modules='[]'; else modules='["alpha","rust-only"]'; fi
+                if [ "$2" = --module-sources-file ]; then
+                    cat "$3" >> module-sources.log
+                    modules='["alpha","git-addon@ssh://example.org/addon.git","rust-only"]'
+                    module_sources='[{"id":"alpha","origin":"official","version":"0.1.0","revision":"0000000000000000000000000000000000000001"},{"id":"git-addon","origin":"ssh://example.org/addon.git","version":"1.4.0","revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},{"id":"rust-only","origin":"official","version":"0.1.0","revision":"0000000000000000000000000000000000000001"}]'
+                elif [ "$2" = --preset ]; then modules='[]'; else modules='["alpha","rust-only"]'; fi
+                if [ -z "${module_sources:-}" ]; then
+                    if [ "$modules" = '[]' ]; then module_sources='[]'; else
+                        module_sources='[{"id":"alpha","origin":"official","version":"0.1.0","revision":"0000000000000000000000000000000000000001"},{"id":"rust-only","origin":"official","version":"0.1.0","revision":"0000000000000000000000000000000000000001"}]'
+                    fi
+                fi
+                requested_modules=$modules
+                effective_modules=$modules
+                case "${BAD_MANIFEST_SOURCE:-}" in
+                    origin) module_sources='[{"id":"alpha","origin":"official","version":"0.1.0","revision":"0000000000000000000000000000000000000001"},{"id":"git-addon","origin":"ssh://wrong.example/addon.git","version":"1.4.0","revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},{"id":"rust-only","origin":"official","version":"0.1.0","revision":"0000000000000000000000000000000000000001"}]' ;;
+                    version) module_sources='[{"id":"alpha","origin":"official","version":"0.1.0","revision":"0000000000000000000000000000000000000001"},{"id":"git-addon","origin":"ssh://example.org/addon.git","version":"1.4.1","revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},{"id":"rust-only","origin":"official","version":"0.1.0","revision":"0000000000000000000000000000000000000001"}]' ;;
+                    revision) module_sources='[{"id":"alpha","origin":"official","version":"0.1.0","revision":"0000000000000000000000000000000000000001"},{"id":"git-addon","origin":"ssh://example.org/addon.git","version":"1.4.0","revision":"bad"},{"id":"rust-only","origin":"official","version":"0.1.0","revision":"0000000000000000000000000000000000000001"}]' ;;
+                    requested) requested_modules='[]' ;;
+                    effective) effective_modules='[]' ;;
+                esac
                 profile=$5
                 output=$7
                 mkdir -p "$output"
@@ -960,8 +1031,8 @@ class RecipePluginTest {
                 sha=$(sha256sum "$output/nanofaas-control-plane")
                 digest=${sha%% *}
                 if [ -f bad-digest ]; then digest=bad; fi
-                printf '{"schemaVersion":1,"sourceCommit":"%040d","lockfileSha256":"%064d","profile":"%s","target":"x86_64-unknown-linux-gnu","requestedModules":%s,"effectiveModules":%s,"binarySha256":"%s"}\\n' \\
-                    1 1 "$profile" "$modules" "$modules" "$digest" > "$output/artifact-manifest.json"
+                printf '{"schemaVersion":1,"sourceCommit":"%040d","lockfileSha256":"%064d","profile":"%s","target":"x86_64-unknown-linux-gnu","requestedModules":%s,"moduleSources":%s,"effectiveModules":%s,"binarySha256":"%s"}\\n' \\
+                    1 1 "$profile" "$requested_modules" "$module_sources" "$effective_modules" "$digest" > "$output/artifact-manifest.json"
                 """);
         Path cargo = projectDir.resolve("rust-checkout/cargo");
         assertThat(cargo.toFile().setExecutable(true)).isTrue();

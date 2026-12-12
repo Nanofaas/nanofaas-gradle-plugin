@@ -294,7 +294,8 @@ final class RecipeTasks {
     private List<String> modules() {
         if (RecipeRust.selected(recipe.data())) {
             List<String> requested = new ArrayList<>();
-            recipe.data().at("/controlPlane/modules").forEach(node -> requested.add(node.asText()));
+            recipe.data().at("/controlPlane/modules").forEach(node -> requested.add(
+                    node.isTextual() ? node.asText() : node.path("id").asText()));
             return requested.stream().sorted().toList();
         }
         return (List<String>) root.getGradle().getExtensions().getExtraProperties()

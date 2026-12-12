@@ -175,6 +175,61 @@ Rust images are built on Linux for the host's architecture. Omit
 host platform for the buildx flow. A multi-platform recipe with a Rust
 control plane needs a cross-platform artifact build.
 
+### Rust module sources and verification
+
+Rust recipes may mix conventional module IDs with explicitly sourced modules.
+An ID such as `async-queue` selects that module from the Rust checkout. Objects
+select a local path, a pinned Git source or an exact package version from a Cargo
+registry:
+
+```yaml
+controlPlane:
+  modules:
+    - async-queue
+    - id: custom-autoscaler
+      path: ../custom-autoscaler
+      version: "2.3.1"
+    - id: custom-forecasting
+      git: https://example.org/forecasting.git
+      rev: "0123456789012345678901234567890123456789"
+      version: "1.4.0"
+    - id: custom-offload
+      registry: company
+      package: nanofaas-custom-offload
+      version: "1.2.0"
+```
+
+Local paths are relative to the recipe file. Git revisions are full lowercase
+40-character commit IDs; Git URLs cannot contain a query, fragment or password.
+SSH URLs may use the `git` user, for example `ssh://git@example.org/team/module.git`.
+Keep registry credentials in Cargo configuration or the build environment, not
+in the recipe. A module object requires an exact `version`.
+
+`validateRecipe` sends the full ordered source list to `xtask modules validate`
+when any object is present. `assembleRecipe` always asks `xtask build --verify`
+to run required core and selected-module checks before producing an artifact.
+To validate Gradle-to-xtask transport against a partial Rust checkout containing
+only `platform/core` and `platform/modules/async-queue`, run this from the plugin
+checkout after providing its path:
+
+```bash
+scripts/verify-rust-module-sources.sh /path/to/partial-nanofaas-rust
+```
+
+Add `--assemble` to also run `assembleRecipe` for the core and internal
+`async-queue` against a clean temporary snapshot. This builds the verified
+binary and manifest without publishing an image:
+
+```bash
+scripts/verify-rust-module-sources.sh --assemble /path/to/nanofaas-rust
+```
+
+The verification uses the real `xtask` for the core, the internal
+`async-queue`, and an explicit local source with the same ID and exact Cargo
+package version. It captures the actual source-file argument as well as running
+validation. Assembly mode additionally builds and verifies the core and
+`async-queue` binaries without publishing them.
+
 ## Module selection without recipes
 
 ```bash

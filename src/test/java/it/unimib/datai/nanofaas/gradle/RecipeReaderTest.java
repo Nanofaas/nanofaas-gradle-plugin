@@ -290,6 +290,31 @@ class RecipeReaderTest {
     }
 
     @Test
+    void acceptsExplicitRustModuleSourcesAlongsideLegacyIds() throws IOException {
+        Path file = write("""
+                schemaVersion: 2
+                name: demo
+                controlPlane:
+                  modules:
+                    - async-queue
+                    - {id: local-addon, path: ../addon, version: "2.3.1"}
+                    - {id: git-addon, git: https://example.org/addon.git, rev: 0123456789012345678901234567890123456789, subdir: platform/addon, version: "1.4.0"}
+                    - {id: ssh-addon, git: ssh://git@example.org/ssh-addon.git, rev: 0123456789012345678901234567890123456789, version: "1.0.0"}
+                    - {id: registry-addon, registry: company, package: nanofaas-addon, version: "1.2.0"}
+                  build: {mode: rust}
+                """);
+
+        JsonNode modules = new RecipeReader().read(file, null).data().at("/controlPlane/modules");
+
+        assertThat(modules.size()).isEqualTo(5);
+        assertThat(modules.get(0).asText()).isEqualTo("async-queue");
+        assertThat(modules.get(1).path("path").asText()).isEqualTo("../addon");
+        assertThat(modules.get(2).path("subdir").asText()).isEqualTo("platform/addon");
+        assertThat(modules.get(3).path("git").asText()).isEqualTo("ssh://git@example.org/ssh-addon.git");
+        assertThat(modules.get(4).path("registry").asText()).isEqualTo("company");
+    }
+
+    @Test
     void normalisesV1ToTheV2Model() throws IOException {
         RecipeReader.Document document = new RecipeReader().read(write(VALID), null);
 
@@ -398,6 +423,20 @@ class RecipeReaderTest {
                         + "controlPlane: {modules: [], build: {mode: rust}, args: [\"--a=1\\nb\"]}\n", "args"),
                 Arguments.of("NUL in rust arg", head
                         + "controlPlane: {modules: [], build: {mode: rust}, args: [\"--a=\\0\"]}\n", "args"),
+                Arguments.of("module object without explicit origin", head
+                        + "controlPlane: {modules: [{id: custom}], build: {mode: rust}}\n", "modules"),
+                Arguments.of("external module without exact version", head
+                        + "controlPlane: {modules: [{id: custom, git: 'https://example.org/custom.git', rev: '0123456789012345678901234567890123456789'}], build: {mode: rust}}\n", "modules"),
+                Arguments.of("credentials embedded in Git URL", head
+                        + "controlPlane: {modules: [{id: custom, git: 'https://user:token@example.org/custom.git', rev: '0123456789012345678901234567890123456789', version: '1.0.0'}], build: {mode: rust}}\n", "modules"),
+                Arguments.of("Git URL query", head
+                        + "controlPlane: {modules: [{id: custom, git: 'https://example.org/custom.git?token=x', rev: '0123456789012345678901234567890123456789', version: '1.0.0'}], build: {mode: rust}}\n", "modules"),
+                Arguments.of("Git URL fragment", head
+                        + "controlPlane: {modules: [{id: custom, git: 'https://example.org/custom.git#branch', rev: '0123456789012345678901234567890123456789', version: '1.0.0'}], build: {mode: rust}}\n", "modules"),
+                Arguments.of("Git revision is not a full SHA-1", head
+                        + "controlPlane: {modules: [{id: custom, git: 'https://example.org/custom.git', rev: '0123456789012345678901234567890123456789012345678901234567890123', version: '1.0.0'}], build: {mode: rust}}\n", "modules"),
+                Arguments.of("module source on Java recipe", head
+                        + "controlPlane: {modules: [{id: custom, path: ../custom, version: '1.0.0'}], build: {mode: jvm}}\n", "modules"),
                 Arguments.of("non-string rust arg", head
                         + "controlPlane: {modules: [], build: {mode: rust}, args: [1]}\n", "args"));
     }
