@@ -129,7 +129,7 @@ final class RecipeOutput {
             if (!component.isObject() || !matches(component.path("name"), "[a-z0-9]+(?:-[a-z0-9]+)*")
                     || !matches(component.path("sdk"), "java|java-lite|python|javascript|go|bash|rust|dockerfile")
                     || !matches(component.path("mode"), version == 2 ? "jvm|native|container|rust" : "jvm|native|container")
-                    || (version == 2 && !matches(component.path("kind"), "control-plane|function|service"))) {
+                    || (version == 2 && !matches(component.path("kind"), "control-plane|function|service|cli"))) {
                 return false;
             }
             JsonNode artifact = component.path("artifact");

@@ -26,6 +26,14 @@ class RecipePluginTest {
 
     private static final String HEADER = "schemaVersion: 1\nname: demo\n";
 
+    // TestKit runs fake Docker and Cargo with an isolated PATH.
+    private static final String SCRIPT_HEADER = """
+                #!/bin/sh
+                if ! command -v sha256sum >/dev/null 2>&1; then
+                  sha256sum() { shasum -a 256 "$@"; }
+                fi
+                """;
+
     @TempDir
     Path projectDir;
 
@@ -34,11 +42,16 @@ class RecipePluginTest {
 
     @BeforeEach
     void writeFixture() throws IOException {
+        // Gradle resolves symlinks in project paths (notably /var on macOS).
+        projectDir = projectDir.toRealPath();
+        // These fake image builders model a Linux host. Individual tests can override it with -D.
+        write("gradle.properties", "systemProp.os.name=Linux\n");
         write("settings.gradle", """
                 plugins { id 'io.github.nanofaas.build' }
-                include ':control-plane', ':sdks:java', ':sdks:java-lite'
+                include ':control-plane', ':sdks:java', ':sdks:java-lite', ':nanofaas-cli'
                 include ':functions:java:word-stats', ':functions:java:word-stats-lite', ':functions:java:jvm-only', ':services:java:warm-echo'
                 project(':control-plane').projectDir = file('platform/control-plane')
+                project(':nanofaas-cli').projectDir = file('clients/cli')
                 """);
         write("build.gradle", """
                 tasks.register('clean', Delete) { delete layout.buildDirectory }
@@ -77,6 +90,14 @@ class RecipePluginTest {
                     }
                 } }
                 """);
+        write("clients/cli/build.gradle", """
+                plugins { id 'base' }
+                tasks.register('distZip') {
+                    def archive = layout.buildDirectory.file('distributions/nanofaas-cli.zip')
+                    outputs.file(archive)
+                    doLast { archive.get().asFile.parentFile.mkdirs(); archive.get().asFile.text = 'cli' }
+                }
+                """);
         write("platform/control-plane/build.gradle", """
                 plugins { id 'java' }
                 apply from: rootProject.file('marker.gradle')
@@ -84,8 +105,7 @@ class RecipePluginTest {
                 """);
         write("deploy/recipes/Dockerfile.jvm", "FROM scratch\n");
         write("deploy/recipes/Dockerfile.native", "FROM scratch\n");
-        write("bin/docker", """
-                #!/bin/sh
+        write("bin/docker", SCRIPT_HEADER + """
                 log=%s
                 { printf '%%s\\n' "$@"; echo '--'; } >> "$log/docker.log"
                 if [ -f "$log/fail-$1" ]; then echo "fake docker $1 failed" >&2; exit 1; fi
@@ -176,6 +196,52 @@ class RecipePluginTest {
         write("functions/go/qr-code/Dockerfile", "FROM scratch\n");
         write("functions/rust/word-stats/Dockerfile", "FROM scratch\n");
         Files.createDirectories(projectDir.resolve("functions/javascript/no-dockerfile"));
+    }
+
+    @Test
+    void assemblesCliWithoutTouchingFullRecipeOutputsAndReportsModulesAndSize() throws IOException {
+        recipe(V2_HEADER + "controlPlane: {modules: [], build: {mode: jvm}}\n");
+
+        run("assembleRecipeCli", "-Precipe=recipe.yaml");
+
+        Path cli = projectDir.resolve("build/recipe-cli/demo");
+        assertThat(cli.resolve("nanofaas-cli.zip")).hasContent("cli");
+        assertThat(cli.resolve("distribution.json")).exists();
+        JsonNode report = new ObjectMapper().readTree(cli.resolve("distribution.json").toFile());
+        assertThat(report.path("modules")).isEmpty();
+        assertThat(report.at("/components/0/sizeBytes").asLong()).isEqualTo(3);
+        assertThat(projectDir.resolve("markers")).doesNotExist();
+        assertThat(projectDir.resolve("build/recipes/demo")).doesNotExist();
+        run("assembleRecipeCli", "-Precipe=recipe.yaml");
+    }
+
+    @Test
+    void cliOnlyAssemblyAcceptsHostNativeRecipeComponentsWithoutBuildingThem() throws IOException {
+        recipe(V2_HEADER + "controlPlane: {modules: [], build: {mode: jvm}}\n"
+                + "functions: [{name: word-stats, sdk: java, build: {mode: native}, container: {image: ws}}]\n");
+
+        BuildResult result = run("clean", "assembleRecipeCli", "-Precipe=recipe.yaml", "-Dos.name=Mac OS X");
+        assertThat(fails("validateRecipe", "-Precipe=recipe.yaml", "-Dos.name=Mac OS X"))
+                .contains("a native image needs a Linux host");
+
+        assertThat(result.getOutput()).contains("BUILD SUCCESSFUL");
+        assertThat(projectDir.resolve("markers")).doesNotExist();
+        assertThat(projectDir.resolve("build/recipe-cli/demo/nanofaas-cli.zip")).hasContent("cli");
+    }
+
+    @Test
+    void fullAssemblyIncludesOptInCliArtifactAndSize() throws IOException {
+        recipe(V2_HEADER + "controlPlane: {modules: [], build: {mode: jvm}}\ncli: {build: {mode: jvm}}\n");
+
+        run("assembleRecipe", "-Precipe=recipe.yaml");
+
+        Path output = projectDir.resolve("build/recipes/demo");
+        assertThat(output.resolve("cli/nanofaas-cli.zip")).hasContent("cli");
+        JsonNode report = new ObjectMapper().readTree(output.resolve("distribution.json").toFile());
+        assertThat(report.at("/components/1/kind").asText()).isEqualTo("cli");
+        assertThat(RecipeOutput.validReport(report)).isTrue();
+        assertThat(report.at("/components/1/sizeBytes").asLong()).isEqualTo(3);
+        assertThat(report.at("/components/1/artifact").asText()).isEqualTo("cli/nanofaas-cli.zip");
     }
 
     @Test
@@ -879,8 +945,7 @@ class RecipePluginTest {
     private Path rustCargo() throws IOException {
         write("rust-checkout/xtask/Cargo.toml", "");
         write("rust-checkout/scripts/stage-control-plane-rootfs.sh", "#!/bin/sh\ntest -x \"$1/bin/nanofaas\"\n");
-        write("rust-checkout/cargo", """
-                #!/bin/sh
+        write("rust-checkout/cargo", SCRIPT_HEADER + """
                 set -eu
                 printf '%s\\n' "$*" >> cargo.log
                 shift 5

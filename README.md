@@ -7,7 +7,7 @@ conflicts, composes OpenAPI documents, and validates and assembles YAML recipes.
 - Repository: `Nanofaas/nanofaas-gradle-plugin`
 - Plugin ID: `io.github.nanofaas.build`
 - Implementation artifact: `io.github.nanofaas:nanofaas-gradle-plugin`
-- Release: `0.1.5`
+- Release: `0.1.6`
 - Requirements: **Java 25**, **Gradle 9.7.1** (the included wrapper).
 - License: [MIT](LICENSE).
 
@@ -20,7 +20,7 @@ remain unchanged. The new ID requires its own Portal approval.
 
 ## Apply the plugin
 
-Apply version `0.1.5` from the Gradle Plugin Portal in
+Apply version `0.1.6` from the Gradle Plugin Portal in
 **`settings.gradle`**, before the project includes:
 
 ```groovy
@@ -32,7 +32,7 @@ pluginManagement {
 }
 
 plugins {
-    id 'io.github.nanofaas.build' version '0.1.5'
+    id 'io.github.nanofaas.build' version '0.1.6'
 }
 ```
 
@@ -61,7 +61,7 @@ Validating a recipe and building a JVM artifact need no Docker daemon or GraalVM
 Create `recipes/tutorial.yaml`:
 
 ```yaml
-# yaml-language-server: $schema=https://raw.githubusercontent.com/Nanofaas/nanofaas-gradle-plugin/v0.1.5/src/main/resources/recipes/recipe-v2.schema.json
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Nanofaas/nanofaas-gradle-plugin/v0.1.6/src/main/resources/recipes/recipe-v2.schema.json
 schemaVersion: 2
 name: tutorial
 controlPlane:
@@ -112,6 +112,27 @@ Use `-PrecipeTag=<tag>` to replace the image tag in CI. Native recipes use
 `build.mode: native` and need GraalVM on the host, or the NanoFaaS container builder.
 The complete [recipe guide](https://github.com/Nanofaas/nanofaas/blob/main/docs/recipes.md)
 covers functions, services, native options, buildx and output ownership.
+
+## Build the Java CLI from a recipe
+
+In a NanoFaaS checkout that supports client contributions, run
+`./gradlew assembleRecipeCli -Precipe=recipes/one-shot-local-jvm.yaml`.
+The plugin uses the validated Java module selection and packages
+`:nanofaas-cli:distZip` under `build/recipe-cli/<name>/`. This target does not
+build images, functions, services or the control plane. Server platform checks
+still apply to validation and full assembly.
+
+To include the same ZIP in `assembleRecipe`, add this top-level field to a v2
+Java recipe.
+
+```yaml
+cli:
+  build: {mode: jvm}
+```
+
+Both modes record the CLI in `distribution.json` under `components` with
+`kind: cli`, the ZIP path relative to the report, its size in bytes and a null
+image. Full assembly stages the ZIP in `cli/` and omits it by default.
 
 ## Rust control plane in a mixed recipe (0.1.4)
 
@@ -297,8 +318,8 @@ For a release, set `version` in `gradle.properties`, commit and push the changes
 then push a matching version tag:
 
 ```bash
-git tag v0.1.5
-git push origin v0.1.5
+git tag v0.1.6
+git push origin v0.1.6
 ```
 
 The workflow rejects a tag whose version differs from `gradle.properties`, checks
