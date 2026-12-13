@@ -214,7 +214,8 @@ controlPlane:
   container: {image: control-plane}
 ```
 
-`validateRecipe` runs `xtask modules validate`. `assembleRecipe` stages
+`validateRecipe` runs `xtask modules validate` on hosts supported by the Rust
+toolchain, including macOS. `assembleRecipe` stages
 `control-plane/nanofaas-control-plane` and its `artifact-manifest.json`,
 and builds an image if `controlPlane.container` is set. Its schema-v2
 `distribution.json` identifies the component as `sdk: rust, mode: rust`,
@@ -231,10 +232,13 @@ a host launcher. The mode accepts Rust CLI arguments through `args`.
 The Spring config, JVM arguments and GraalVM build settings are
 specific to the Java control-plane modes.
 
-Rust images are built on Linux for the host's architecture. Omit
-`registry.platforms` for the regular Docker flow, or give the single
-host platform for the buildx flow. A multi-platform recipe with a Rust
-control plane needs a cross-platform artifact build.
+For recipes that include a Rust control-plane image, `stageRecipe`,
+`assembleRecipe`, and `publishRecipe` require Linux before any task runs,
+including when requested alongside `validateRecipe`. Rust images target the
+builder's host architecture. Omit `registry.platforms` for the regular
+Docker flow, or give the single host platform for the buildx flow. A
+multi-platform recipe with a Rust control plane needs a cross-platform
+artifact build.
 
 ### Rust module sources and verification
 

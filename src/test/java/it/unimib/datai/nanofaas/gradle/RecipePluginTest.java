@@ -861,6 +861,53 @@ class RecipePluginTest {
     }
 
     @Test
+    void validatesMixedRustImageRecipeOnMacOs() throws IOException {
+        recipe(V2_HEADER + """
+                registry: {repository: registry.example/team, tag: rust, platforms: [linux/amd64, linux/arm64]}
+                controlPlane: {modules: [], build: {mode: rust}, container: {image: control-plane}}
+                functions:
+                  - {name: word-stats, sdk: java, build: {mode: jvm}, container: {image: word-stats}}
+                """);
+        Path cargo = rustCargo();
+        BuildResult result = runner("validateRecipe", "-Precipe=recipe.yaml", "-PnanofaasRustDir=rust-checkout",
+                "-Dos.name=Mac OS X", docker()).withEnvironment(Map.of("CARGO", cargo.toString())).build();
+
+        assertThat(result.task(":validateRustRecipe").getOutcome()).isEqualTo(TaskOutcome.SUCCESS);
+        assertThat(result.task(":validateRecipe").getOutcome()).isEqualTo(TaskOutcome.SUCCESS);
+        assertThat(Files.readAllLines(projectDir.resolve("rust-checkout/cargo.log")))
+                .containsExactly("run -p xtask --locked -- modules validate --preset core");
+        assertThat(projectDir.resolve("docker.log")).doesNotExist();
+        assertThat(projectDir.resolve("markers")).doesNotExist();
+        assertThat(projectDir.resolve("build/recipes/demo")).doesNotExist();
+    }
+
+    @Test
+    void rustImagePackagingRequiresLinuxBeforeAnyTaskRuns() throws IOException {
+        recipe(V2_HEADER + """
+                registry: {repository: registry.example/team, tag: rust}
+                controlPlane: {modules: [], build: {mode: rust}, container: {image: control-plane}}
+                functions:
+                  - {name: word-stats, sdk: java, build: {mode: jvm}, container: {image: word-stats}}
+                """);
+        Path cargo = rustCargo();
+        for (String task : List.of("stageRecipe", "assembleRecipe", "publishRecipe")) {
+            assertThat(runner(task, "-Precipe=recipe.yaml", "-PnanofaasRustDir=rust-checkout", "-Dos.name=Mac OS X",
+                    docker())
+                    .withEnvironment(Map.of("CARGO", cargo.toString())).buildAndFail().getOutput())
+                    .contains("controlPlane.container.image: a Rust control-plane image needs a Linux build host");
+        }
+        assertThat(runner("validateRecipe", "assembleRecipe", "--dry-run",
+                "-Precipe=recipe.yaml", "-PnanofaasRustDir=rust-checkout", "-Dos.name=Mac OS X", docker())
+                .withEnvironment(Map.of("CARGO", cargo.toString())).buildAndFail().getOutput())
+                .contains("controlPlane.container.image: a Rust control-plane image needs a Linux build host");
+
+        assertThat(projectDir.resolve("rust-checkout/cargo.log")).doesNotExist();
+        assertThat(projectDir.resolve("docker.log")).doesNotExist();
+        assertThat(projectDir.resolve("markers")).doesNotExist();
+        assertThat(projectDir.resolve("build/recipes/demo")).doesNotExist();
+    }
+
+    @Test
     void publishesRustControlPlaneAndOriginalJavaFunction() throws IOException {
         recipe(V2_HEADER + """
                 registry: {repository: registry.example:5000/team, tag: rust}

@@ -200,8 +200,13 @@ final class RecipeTasks {
                     && !graph.hasTask(":stageRecipe") && !graph.hasTask(":assembleRecipe")) {
                 return;
             }
+            boolean needsImageBuilder = needsImageBuilder(graph.hasTask(":stageRecipe"),
+                    graph.hasTask(":assembleRecipe"), graph.hasTask(":publishRecipe"));
             List<String> platforms = RecipeBuildx.platforms(data);
             for (Target target : resolved) {
+                if (target.rustControlPlane() && !needsImageBuilder) {
+                    continue;
+                }
                 String problem = hostProblem(System.getProperty("os.name"), target, recipe.declaredVersion());
                 if (problem == null) {
                     problem = RecipeBuildx.platformProblem(System.getProperty("os.arch"), platforms, target);
@@ -212,6 +217,10 @@ final class RecipeTasks {
             }
         });
         return List.copyOf(resolved);
+    }
+
+    static boolean needsImageBuilder(boolean stage, boolean assemble, boolean publish) {
+        return stage || assemble || publish;
     }
 
     private void resolveComponents(JsonNode components, String list, String kind, List<Implementation> catalog,
