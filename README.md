@@ -134,6 +134,67 @@ Both modes record the CLI in `distribution.json` under `components` with
 `kind: cli`, the ZIP path relative to the report, its size in bytes and a null
 image. Full assembly stages the ZIP in `cli/` and omits it by default.
 
+## Java module sources and verification
+
+With a Java recipe, the settings plugin reads only the listed modules. For an
+official ID it opens `platform/modules/<id>`, or the corresponding provider
+under `platform/modules/deployment-provider/`. A build without a recipe
+keeps repository discovery and the existing selectors.
+
+A host opts into enforced verification by setting `nanofaasCoreVersion=x.y.z`
+in `gradle.properties`. Its settings register a sibling `:<key>-api` project
+for every selected server (the historical `:p2p-api` name is retained).
+Official servers and APIs use the core version. Each module owns its server,
+`api/` and `cli/` sources and tests, plus `module.properties` and
+`cli.properties`. A CLI without commands declares `noop=true` and tests its
+empty registration method.
+
+```yaml
+schemaVersion: 2
+name: fork
+controlPlane:
+  build: {mode: jvm}
+  modules:
+    - {id: redis-queue, path: ../redis-queue, version: "1.0.1"}
+    - id: autoscaler
+      git: https://example.org/team/autoscaler.git
+      rev: "0123456789012345678901234567890123456789"
+      version: "3.2.0"
+```
+
+A path is relative to the recipe. A Git entry may specify a `subdir`.
+An external registry source uses `registry: https://example.org/maven` and
+`package: org.example:my-module` with an exact version. The Maven artifact
+must be a ZIP with the module build and descriptor at its root. Only use
+trusted sources because Gradle executes their build scripts. External modules
+require a host builder.
+
+For the fork above, the descriptor could contain
+
+```properties
+schemaVersion=2
+id=autoscaler
+version=3.2.0
+requires.core=>=0.24.0, <0.25.0
+defaultEnabled=false
+requires.oneOf=redis-queue
+```
+
+A module is identified by its ID and origin. An official requirement resolves
+only to its official dependency. An external descriptor can use an unambiguous
+ID or an explicit `id@origin`. Strong requirements, one-of alternatives and
+conflicts are checked against the selected identities. Weak requirements may
+be absent. A fork can use `implementation project(nanofaasModuleApi)` and
+`implementation project(nanofaasRequiredApis['redis-queue'])` without
+depending on generated Gradle names.
+
+`verifyRecipeModules` runs the host and selected projects' tests and checks
+the actual runtime project graph. `assembleRecipe` requires this verification.
+`assembleRecipeCli` requires only `verifyRecipeCli`, which exercises selected
+CLI contributions. Passing results from a previous run cannot satisfy either
+task. The report includes `coreVersion`, `requestedModules`, `effectiveModules`
+and `moduleSources` with each module's origin, version and revision.
+
 ## Rust control plane in a mixed recipe (0.1.4)
 
 Use `schemaVersion: 2` and `controlPlane.build.mode: rust`. The plugin

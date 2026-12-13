@@ -9,6 +9,15 @@ import java.util.Set;
 public final class ModuleConstraintResolver {
 
     public void validate(Collection<ModuleDescriptor> descriptors, Collection<String> selectedIds) {
+        validate(descriptors, selectedIds, true);
+    }
+
+    // Only the repository inventory can check references to unselected modules.
+    void validateSelection(Collection<ModuleDescriptor> descriptors, Collection<String> selectedIds) {
+        validate(descriptors, selectedIds, false);
+    }
+
+    private void validate(Collection<ModuleDescriptor> descriptors, Collection<String> selectedIds, boolean inventory) {
         Map<String, ModuleDescriptor> byId = new HashMap<>();
         for (ModuleDescriptor descriptor : descriptors) {
             if (byId.putIfAbsent(descriptor.id(), descriptor) != null) {
@@ -26,11 +35,13 @@ public final class ModuleConstraintResolver {
             }
         }
 
-        for (ModuleDescriptor descriptor : descriptors) {
-            validateReferences(descriptor, descriptor.strongRequirements(), "strong requirement", byId);
-            validateReferences(descriptor, descriptor.weakRequirements(), "weak requirement", byId);
-            validateReferences(descriptor, descriptor.oneOfRequirements(), "oneOf requirement", byId);
-            validateReferences(descriptor, descriptor.conflicts(), "conflict", byId);
+        if (inventory) {
+            for (ModuleDescriptor descriptor : descriptors) {
+                validateReferences(descriptor, descriptor.strongRequirements(), "strong requirement", byId);
+                validateReferences(descriptor, descriptor.weakRequirements(), "weak requirement", byId);
+                validateReferences(descriptor, descriptor.oneOfRequirements(), "oneOf requirement", byId);
+                validateReferences(descriptor, descriptor.conflicts(), "conflict", byId);
+            }
         }
 
         validateStrongRequirements(byId, selected);

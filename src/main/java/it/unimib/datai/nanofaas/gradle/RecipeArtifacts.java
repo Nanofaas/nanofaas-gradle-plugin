@@ -93,6 +93,7 @@ final class RecipeArtifacts {
                         Files.copy(zip, cliOutput.resolve(zip.getFileName()), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
                         ObjectNode report = report(recipe, List.of(), modules,
                                 source(services.getExec(), rootDir, cliOutput), Map.of());
+                        JavaSelection.recordSources(root, report);
                         addCliComponent(report, cliOutput, zip.getFileName().toString());
                         writeReport(cliOutput.resolve(REPORT), report);
                     } catch (IOException exception) {
@@ -273,6 +274,7 @@ final class RecipeArtifacts {
             task.doLast(ignored -> {
                 ObjectNode distribution = report(recipe, targets, modules,
                         source(services.getExec(), rootDir, output), imageIds);
+                JavaSelection.recordSources(root, distribution);
                 if (includeCli) {
                     Path zip = cliDistZip.get().getOutputs().getFiles().getSingleFile().toPath();
                     addCliComponent(distribution, output, "cli/" + zip.getFileName());

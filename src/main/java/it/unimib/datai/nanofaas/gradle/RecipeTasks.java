@@ -96,7 +96,13 @@ final class RecipeTasks {
         if (recipe != null) {
             root.getGradle().projectsEvaluated(ignored -> {
                 recipeTasks.targets = recipeTasks.resolve();
+                JavaSelection selection = JavaSelection.of(root);
+                if (selection != null && selection.modules().values().stream().anyMatch(e -> e.source() != null)
+                        && recipeTasks.targets.stream().anyMatch(t -> t.containerBuilt() && t.name().equals("control-plane"))) {
+                    throw RecipeReader.failure(recipe.source(), "External Java modules require a host builder");
+                }
                 RecipeArtifacts.register(root, recipe, recipeTasks.targets, recipeTasks.modules());
+                if (selection != null && selection.core() != null) VerifyJavaModules.register(root, selection);
             });
         }
     }
@@ -310,7 +316,8 @@ final class RecipeTasks {
 
     private void printPreview() {
         requireRecipe(recipe, "validateRecipe");
-        List<String> modules = modules();
+        JavaSelection selection = JavaSelection.of(root);
+        List<String> modules = selection == null ? modules() : selection.identities();
         System.out.println("Recipe " + recipe.data().get("name").asText() + ": " + recipe.source()
                 + " (sha256 " + recipe.sourceSha256() + ")");
         System.out.println("Tag: " + recipe.effectiveTag());

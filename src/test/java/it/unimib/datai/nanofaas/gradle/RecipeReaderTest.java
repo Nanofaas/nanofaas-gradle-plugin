@@ -435,8 +435,8 @@ class RecipeReaderTest {
                         + "controlPlane: {modules: [{id: custom, git: 'https://example.org/custom.git#branch', rev: '0123456789012345678901234567890123456789', version: '1.0.0'}], build: {mode: rust}}\n", "modules"),
                 Arguments.of("Git revision is not a full SHA-1", head
                         + "controlPlane: {modules: [{id: custom, git: 'https://example.org/custom.git', rev: '0123456789012345678901234567890123456789012345678901234567890123', version: '1.0.0'}], build: {mode: rust}}\n", "modules"),
-                Arguments.of("module source on Java recipe", head
-                        + "controlPlane: {modules: [{id: custom, path: ../custom, version: '1.0.0'}], build: {mode: jvm}}\n", "modules"),
+                Arguments.of("invalid Maven coordinates on Java recipe", head
+                        + "controlPlane: {modules: [{id: custom, registry: https://example.org, package: invalid, version: '1.0.0'}], build: {mode: jvm}}\n", "modules"),
                 Arguments.of("non-string rust arg", head
                         + "controlPlane: {modules: [], build: {mode: rust}, args: [1]}\n", "args"));
     }

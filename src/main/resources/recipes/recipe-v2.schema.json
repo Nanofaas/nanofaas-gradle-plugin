@@ -44,7 +44,7 @@
           "description": "Exact optional module selection; [] selects only the core.",
           "type": "array",
           "uniqueItems": true,
-          "items": {"$ref": "#/$defs/rustModuleSource"}
+          "items": {"$ref": "#/$defs/moduleSource"}
         },
         "build": {"$ref": "#/$defs/controlPlaneBuild"},
         "jvm": {"$ref": "#/$defs/jvm"},
@@ -61,7 +61,7 @@
         {
           "if": {"required": ["build"], "properties": {"build": {"required": ["mode"], "properties": {"mode": {"const": "rust"}}}}},
           "then": {"properties": {"modules": {"items": {"$ref": "#/$defs/rustModuleSource"}}}},
-          "else": {"properties": {"modules": {"items": {"$ref": "#/$defs/slug"}}}}
+          "else": {"properties": {"modules": {"items": {"$ref": "#/$defs/javaModuleSource"}}}}
         }
       ]
     },
@@ -86,7 +86,21 @@
       "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*(?![\\s\\S])"
     },
     "rustModuleSource": {
-      "description": "A conventional local module ID, or an explicitly sourced Rust module.",
+      "allOf": [
+        {"$ref": "#/$defs/moduleSource"},
+        {"if": {"type": "object"}, "then": {"properties": {"package": {"$ref": "#/$defs/slug"}}}}
+      ]
+    },
+    "javaModuleSource": {
+      "allOf": [
+        {"$ref": "#/$defs/moduleSource"},
+        {"if": {"type": "object"}, "then": {"properties": {
+          "package": {"type": "string", "pattern": "^[A-Za-z0-9_-]+(?:[.][A-Za-z0-9_-]+)*:[A-Za-z0-9_-]+(?:[.][A-Za-z0-9_-]+)*$"}
+        }}}
+      ]
+    },
+    "moduleSource": {
+      "description": "A conventional local module ID, or an explicitly sourced module.",
       "oneOf": [
         {"$ref": "#/$defs/slug"},
         {
@@ -128,7 +142,7 @@
           "properties": {
             "id": {"$ref": "#/$defs/slug"},
             "registry": {"type": "string", "minLength": 1},
-            "package": {"$ref": "#/$defs/slug"},
+            "package": {"type": "string", "minLength": 1},
             "version": {"$ref": "#/$defs/moduleVersion"}
           }
         }

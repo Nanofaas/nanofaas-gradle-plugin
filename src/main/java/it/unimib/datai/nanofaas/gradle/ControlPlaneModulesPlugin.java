@@ -48,7 +48,18 @@ public final class ControlPlaneModulesPlugin implements Plugin<Settings> {
         Path modulesRoot = settings.getSettingsDir().toPath().resolve("platform/modules");
         RecipeReader.Document recipe = readRecipe(settings);
         Map<String, Path> moduleDirectories = new TreeMap<>();
-        List<ModuleDescriptor> descriptors = discover(settings, modulesRoot, moduleDirectories);
+        JavaSelection selection = recipe == null || RecipeRust.selected(recipe.data())
+                ? null : JavaSelection.resolve(settings, recipe, modulesRoot);
+        List<ModuleDescriptor> descriptors;
+        if (recipe == null) {
+            descriptors = discover(settings, modulesRoot, moduleDirectories);
+        } else {
+            if (selection != null) {
+                selection.modules().forEach((key, module) -> moduleDirectories.put(key, module.root()));
+            }
+            includeModules(settings, modulesRoot, moduleDirectories);
+            descriptors = List.of();
+        }
         Set<String> moduleProjectPaths = moduleDirectories.keySet().stream()
                 .map(id -> MODULE_PROJECT_PREFIX + id).collect(java.util.stream.Collectors.toSet());
         List<String> selected;
@@ -61,7 +72,7 @@ public final class ControlPlaneModulesPlugin implements Plugin<Settings> {
             RecipeBuildProperties.rejectOwnedFlags(recipe.source(),
                     settings.getStartParameter().getProjectProperties().keySet());
             boolean rust = RecipeRust.selected(recipe.data());
-            selected = selectFromRecipe(settings, recipe, descriptors, rust);
+            selected = selectFromRecipe(settings, recipe, selection);
             if (!rust) {
                 RecipeBuildProperties.requireBuildMetadata(recipe.source(), recipe.data(), selected);
             }
@@ -81,6 +92,12 @@ public final class ControlPlaneModulesPlugin implements Plugin<Settings> {
             }
             if (project.getParent() == null) {
                 RecipeTasks.register(project, recipe);
+                if (selection != null) {
+                    project.getExtensions().getExtraProperties().set(JavaSelection.EXTRA, selection);
+                }
+            }
+            if (selection != null) {
+                selection.configureProject(project);
             }
             if (moduleProjectPaths.contains(project.getPath())) {
                 project.getPluginManager().apply(ControlPlaneModuleProjectPlugin.class);
@@ -131,29 +148,14 @@ public final class ControlPlaneModulesPlugin implements Plugin<Settings> {
 
     /** With a recipe, its module list is the only composition source: no selector, no environment. */
     private static List<String> selectFromRecipe(Settings settings, RecipeReader.Document recipe,
-                                                 List<ModuleDescriptor> descriptors, boolean rust) {
+                                                 JavaSelection selection) {
         if (settings.getStartParameter().getProjectProperties().containsKey(SELECTOR_PROPERTY)) {
             throw RecipeReader.failure(recipe.source(), "-PcontrolPlaneModules cannot be combined with -Precipe;"
                     + " the recipe's controlPlane.modules selects the modules");
         }
         // A Rust recipe has no Java control-plane modules. The recipe task hands the
         // declared list to xtask for validation and keeps it in the distribution report.
-        if (rust) {
-            return List.of();
-        }
-        List<String> requested = new ArrayList<>();
-        recipe.data().at("/controlPlane/modules").forEach(module -> requested.add(module.asText()));
-        Set<String> available = descriptors.stream().map(ModuleDescriptor::id).collect(java.util.stream.Collectors.toSet());
-        List<String> unknown = requested.stream().filter(id -> !available.contains(id)).sorted().toList();
-        if (!unknown.isEmpty()) {
-            throw RecipeReader.failure(recipe.source(), "controlPlane.modules: Unknown control-plane module(s): " + unknown);
-        }
-        try {
-            new ModuleConstraintResolver().validate(descriptors, requested);
-        } catch (IllegalArgumentException exception) {
-            throw RecipeReader.failure(recipe.source(), "controlPlane.modules: " + exception.getMessage());
-        }
-        return requested.stream().sorted().toList();
+        return selection == null ? List.of() : List.copyOf(selection.modules().keySet());
     }
 
     /**
@@ -259,6 +261,14 @@ public final class ControlPlaneModulesPlugin implements Plugin<Settings> {
             throw failure("Cannot discover control-plane modules under " + modulesRoot, exception);
         }
 
+        includeModules(settings, modulesRoot, directories);
+        return List.copyOf(descriptors.values());
+    }
+
+    private static void includeModules(Settings settings, Path modulesRoot, Map<String, Path> directories) {
+        if (directories.isEmpty() && !Files.isDirectory(modulesRoot)) {
+            return;
+        }
         settings.include(":control-plane-modules");
         settings.project(":control-plane-modules").setProjectDir(modulesRoot.toFile());
         directories.forEach((id, directory) -> {
@@ -270,7 +280,6 @@ public final class ControlPlaneModulesPlugin implements Plugin<Settings> {
                 module.setBuildFileName("build.gradle.kts");
             }
         });
-        return List.copyOf(descriptors.values());
     }
 
     private static ModuleDescriptor readDescriptor(Settings settings, Path descriptorPath) {

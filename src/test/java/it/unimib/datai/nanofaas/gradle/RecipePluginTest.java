@@ -354,12 +354,25 @@ class RecipePluginTest {
     void recipeModulesDriveSelectionAndIgnoreEnvironment() throws IOException {
         writeModule("alpha", "");
         writeModule("beta", "");
+        write("platform/modules/broken/module.properties", "schemaVersion=unknown\n");
+        write("platform/modules/broken/build.gradle", "throw new GradleException('not selected')\n");
         recipe(HEADER + "controlPlane: {modules: [beta], build: {mode: jvm}}\n");
 
         BuildResult result = runner("printSelection", "validateRecipe", "-Precipe=recipe.yaml")
                 .withEnvironment(Map.of("NANOFAAS_CONTROL_PLANE_MODULES", "alpha")).build();
 
         assertThat(result.getOutput()).contains("modules=[beta]").contains("Control-plane modules: beta");
+    }
+
+    @Test
+    void versionedJavaRecipesRequireTheSelectedApiProjectBeforeAssembly() throws IOException {
+        writeModule("alpha", "");
+        write("platform/modules/alpha/build.gradle", "version = '1.2.3'\n");
+        recipe(HEADER + "controlPlane: {modules: [alpha], build: {mode: jvm}}\n");
+
+        assertThat(fails("assembleRecipe", "-Precipe=recipe.yaml", "-PnanofaasCoreVersion=1.2.3"))
+                .contains("alpha: missing project :alpha-api");
+        assertThat(projectDir.resolve("markers/control-plane-bootJar")).doesNotExist();
     }
 
     @Test
