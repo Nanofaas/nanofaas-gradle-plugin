@@ -9,12 +9,22 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class RecipeRustTest {
     private static final ObjectMapper JSON = new ObjectMapper();
 
     @TempDir
     Path directory;
+
+    @Test
+    void rustValidationDoesNotRequireImageBuilder() {
+        assertFalse(RecipeTasks.needsImageBuilder(false, false, false));
+        assertTrue(RecipeTasks.needsImageBuilder(true, false, false));
+        assertTrue(RecipeTasks.needsImageBuilder(false, true, false));
+        assertTrue(RecipeTasks.needsImageBuilder(false, false, true));
+    }
 
     @Test
     void identitiesMatchRustPathGitAndRegistryOrigins() throws Exception {
