@@ -45,7 +45,7 @@ final class RecipeRust {
         Object property = project.findProperty("nanofaasRustDir");
         Path root = project.getRootDir().toPath();
         Object role = project.findProperty("nanofaasRole");
-        if (property == null && role != null && !"rust".equals(role)) {
+        if (property == null && (role != null || recipe.declaredVersion() >= 3) && !"rust".equals(role)) {
             throw RecipeReader.failure(recipe.source(), "Rust builds require -PnanofaasRustDir or a pinned Rust source");
         }
         checkout = root.resolve(property != null ? property.toString() : role == null ? "../nanofaas-rust" : ".").normalize();
@@ -199,7 +199,11 @@ final class RecipeRust {
 
     private record ManifestSource(String identity, String id, String origin, String version, boolean official) { }
 
-    private static String workspaceVersion(Path manifest, Path recipe) {
+    String version() {
+        return rustVersion;
+    }
+
+    static String workspaceVersion(Path manifest, Path recipe) {
         try {
             String text = Files.readString(manifest);
             Matcher section = Pattern.compile("(?ms)^\\[workspace\\.package\\]\\s*(.*?)(?m)^\\[").matcher(text + "\n[");

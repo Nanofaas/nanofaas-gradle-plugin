@@ -286,6 +286,43 @@ class RecipePluginTest {
     }
 
     @Test
+    void mixedV3RequiresThePlatformEvenWithoutAnExplicitRole() throws IOException {
+        multirepoRecipe("mixed.yaml");
+        assertThat(fails("assembleRecipe", "-Precipe=recipe.yaml")).contains("platform", "./gradlew assembleRecipe");
+    }
+
+    @Test
+    void functionsOverrideUsesTheSelectedCheckoutEvenWithABom() throws IOException {
+        write("catalog.yaml", """
+                schemaVersion: 1
+                version: 1.0.0
+                sdkRange: '[1.0.0,2.0.0)'
+                entries:
+                  worker: {kind: service, path: worker}
+                """);
+        write("worker/function.yaml", "schemaVersion: 1\nname: worker\ndescription: Background worker\nkind: service\n");
+        write("worker/dockerfile/Dockerfile", "FROM scratch\n");
+        write("bom.yaml", "schemaVersion: 1\nsources:\n  functions: {git: 'file:///missing', rev: '"
+                + "f".repeat(40) + "', version: '1.0.0'}\n");
+        recipe(V3_HEADER + "services: [{name: worker, sdk: dockerfile, container: {image: worker}}]\n");
+        var result = runner("validateRecipe", "-PnanofaasRole=functions", "-Precipe=recipe.yaml",
+                "-PnanofaasFunctionsDir=.", "-PnanofaasBom=bom.yaml")
+                .withEnvironment(Map.of("PATH", System.getenv("PATH"))).build();
+        assertThat(result.getOutput()).contains("worker/dockerfile");
+    }
+
+    @Test
+    void v3NeverSubstitutesACachedDigestForMissingPushEvidence() throws IOException {
+        recipe(PUBLISH_CP_ONLY.replace(HEADER, V3_HEADER));
+        Files.writeString(projectDir.resolve("no-digest"), "");
+        Files.writeString(projectDir.resolve("repo-digests"), "[\"registry.example:5000/team/control-plane@sha256:"
+                + "d".repeat(64) + "\"]\n");
+        assertThat(fails("publishRecipe", "-Precipe=recipe.yaml", "-PnanofaasRole=java", docker()))
+                .contains("published-unverified");
+        assertThat(report().at("/components/0/image/digest").isNull()).isTrue();
+    }
+
+    @Test
     void componentRolesRejectRecipesBeyondTheirCapabilitiesBeforeSelectingAnything() throws IOException {
         multirepoRecipe("mixed.yaml");
         for (String role : List.of("java", "rust", "functions", "sdks")) {

@@ -86,6 +86,7 @@ final class RecipeArtifacts {
         Path cliOutput = RecipeOutput.resolve(rootDir, root.findProperty("recipeCliOutput"),
                 root.getLayout().getBuildDirectory().dir("recipe-cli/" + recipe.data().get("name").asText())
                         .get().getAsFile().toPath());
+        if (hasServer) RecipeOutput.requireSeparate(recipe.source(), rootDir, output, cliOutput);
         if (hasServer) root.getTasks().register("assembleRecipeCli", task -> {
             task.setGroup("distribution");
             task.setDescription("Builds only the CLI for the recipe-selected modules.");
@@ -322,7 +323,8 @@ final class RecipeArtifacts {
             task.dependsOn("assembleRecipe");
             task.doLast(ignored -> {
                 if (platforms == null) {
-                    publish(services.getExec(), docker, output.resolve(REPORT));
+                    publish(services.getExec(), docker, output.resolve(REPORT),
+                            recipe.declaredVersion() < 3 && !root.hasProperty("nanofaasRole"));
                 } else {
                     publishBuildx(services.getExec(), docker, output.resolve(REPORT), buildxCommands);
                 }
@@ -352,7 +354,7 @@ final class RecipeArtifacts {
      * Pushes each image in report order, rewriting the report after every push so that a later failure never hides
      * an earlier success. No retry and no rollback: a registry offers no transaction across images.
      */
-    static void publish(ExecOperations exec, String docker, Path reportFile) {
+    static void publish(ExecOperations exec, String docker, Path reportFile, boolean legacy) {
         ObjectNode report = readReport(reportFile);
         List<String> published = new ArrayList<>();
         for (JsonNode component : report.get("components")) {
@@ -374,7 +376,7 @@ final class RecipeArtifacts {
                         + published);
             }
             String digest = pushedDigest(output.toString(StandardCharsets.UTF_8), reference);
-            if (digest == null) {
+            if (digest == null && legacy) {
                 digest = repoDigest(exec, docker, reference);
             }
             image.put("status", digest == null ? "published-unverified" : "published");
@@ -682,9 +684,12 @@ final class RecipeArtifacts {
     }
 
     private static void finish(Project root, ExecOperations exec, Path output, ObjectNode report, RecipeRust rust, int expected) {
-        JsonNode source = provenance(exec, root.getRootDir().toPath(), report.path("source"), false);
+        ObjectNode source = provenance(exec, root.getRootDir().toPath(), report.path("source"), false);
+        if (rust == null && root.hasProperty("nanofaasCoreVersion")) {
+            source.put("version", root.property("nanofaasCoreVersion").toString());
+        }
         JsonNode rustSource = rust == null ? null : provenance(exec, rust.checkout(), source(exec, rust.checkout(), output),
-                root.hasProperty("nanofaasRustDir"));
+                root.hasProperty("nanofaasRustDir")).put("version", rust.version());
         RecipeEvidence.finish(report, output, source, rustSource, expected);
         writeReport(output.resolve(REPORT), report);
     }

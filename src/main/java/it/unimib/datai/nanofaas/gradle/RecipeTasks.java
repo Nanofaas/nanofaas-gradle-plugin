@@ -295,7 +295,9 @@ final class RecipeTasks {
                 JsonNode pins = root.hasProperty("nanofaasBom")
                         ? RecipePlatform.sources(root.file(root.property("nanofaasBom")).toPath().getParent()) : null;
                 Path override = root.hasProperty("nanofaasSdksDir") ? root.file(root.property("nanofaasSdksDir")).toPath() : null;
-                var entry = RecipeCatalog.resolve(root.getRootDir().toPath(), component, recipe.source(), kind, pins, override);
+                var entry = RecipeCatalog.resolve(root.getRootDir().toPath(), component, recipe.source(), kind, pins,
+                        override, root.hasProperty("nanofaasFunctionsDir")
+                                ? root.file(root.property("nanofaasFunctionsDir")).toPath() : null);
                 selected.put(field, entry);
                 implementation = entry.implementation();
             } else {

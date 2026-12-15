@@ -46,11 +46,16 @@ class RecipePlatformTest {
                     if action == 'validateRecipe': sys.exit(0)
                     assert action in ('assembleRecipe','assembleRecipeCli')
                     Path('called').touch()
-                    out = Path(props['recipeOutput'])
+                    out = Path(props['recipeCliOutput' if action == 'assembleRecipeCli' else 'recipeOutput'])
                     out.mkdir(parents=True, exist_ok=True)
                     source = dict(origin='local', local=True, revision='1'*40, dirty=False)
                     report = dict(schemaVersion=2, recipe=dict(name='mixed',sha256=hashlib.sha256(data).hexdigest()),
                                   tag='local',source=source,modules=[],components=[])
+                    for module in spec.get('controlPlane', {}).get('modules', []):
+                        origin = str((Path(props['recipe']).parent/module['path']).resolve())
+                        report['modules'].append(module['id']+'@'+origin)
+                        report.setdefault('moduleSources', []).append(dict(id=module['id'],origin='other' if Path('wrong').exists() else origin,
+                                                                          version=module['version'], revision='a'*64))
                     def record(kind,name,sdk,mode,artifact=None,image=None):
                         files = []
                         if artifact:
@@ -70,6 +75,7 @@ class RecipePlatformTest {
                         for item in spec.get(key,[]):
                             ref = 'nanofaas/mixed/' + item['container']['image'] + ':local'
                             record(key[:-1],item['name'],item['sdk'],'container',image=dict(reference=ref,status='built',id='sha256:'+'4'*64))
+                    if Path('extra-module').exists(): report['modules'].append('unexpected')
                     if Path('omit').exists(): report['components'].pop()
                     (out/'distribution.json').write_text(json.dumps(report))
                     """);
@@ -125,5 +131,85 @@ class RecipePlatformTest {
         Files.writeString(output.resolve("keep"), "original");
         assertThat(run("assembleRecipe").buildAndFail().getOutput()).contains("rust");
         assertThat(output.resolve("keep")).hasContent("original");
+    }
+    @Test
+    void acceptsQualifiedModuleOnlyWithMatchingEvidence() throws IOException {
+        Files.createDirectory(root.resolve("custom"));
+        Files.writeString(root.resolve("recipe.yaml"), MIXED.replace("modules: []",
+                "modules: [{id: custom, path: custom, version: 1.0.0}]"));
+        run("assembleRecipeCli").build();
+        var report = new ObjectMapper().readTree(root.resolve("build/recipe-cli/mixed/distribution.json").toFile());
+        assertThat(report.at("/modules/0").asText()).isEqualTo("custom@" + root.resolve("custom").toRealPath());
+        Files.createFile(root.resolve("java/wrong"));
+        assertThat(run("assembleRecipeCli").buildAndFail().getOutput()).contains("mismatched");
+    }
+
+    @Test
+    void rejectsUnrequestedModulesAndDiscardsStagingFiles() throws IOException {
+        Files.createFile(root.resolve("java/extra-module"));
+        assertThat(run("assembleRecipeCli").buildAndFail().getOutput()).contains("module selection");
+        assertThat(root.resolve("build/tmp/assembleRecipeCli")).isEmptyDirectory();
+    }
+
+    @Test
+    void overlappingOutputsNeverClearAnExistingBuild() throws IOException {
+        Path out = Files.createDirectory(root.resolve("out"));
+        Files.writeString(out.resolve(RecipeOutput.MARKER), RecipeOutput.MARKER_CONTENT);
+        Files.writeString(out.resolve("keep"), "original");
+        Files.createSymbolicLink(root.resolve("alias"), out);
+        for (String cli : new String[]{"out", "alias/nested"}) {
+            var result = GradleRunner.create().withProjectDir(root.toFile()).withPluginClasspath().withArguments(
+                    "assembleRecipe", "assembleRecipeCli", "-Precipe=recipe.yaml", "-PnanofaasJavaDir=java",
+                    "-PnanofaasFunctionsDir=functions", "-PrecipeOutput=out", "-PrecipeCliOutput=" + cli).buildAndFail();
+            assertThat(result.getOutput()).contains("overlap");
+            assertThat(out.resolve("keep")).hasContent("original");
+            assertThat(root.resolve("java/called")).doesNotExist();
+        }
+    }
+
+    private String git(Path dir, String... args) throws Exception {
+        var cmd = new java.util.ArrayList<>(java.util.List.of("git", "-c", "user.name=Test", "-c", "user.email=test@example.com"));
+        cmd.addAll(java.util.List.of(args));
+        var process = new ProcessBuilder(cmd).directory(dir.toFile()).redirectErrorStream(true).start();
+        String output = new String(process.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+        assertThat(process.waitFor()).as(output).isZero();
+        return output.trim();
+    }
+
+    private GradleRunner pinned(String role, String version) throws Exception {
+        Path repo = Files.createDirectories(root.resolve(role));
+        Files.writeString(repo.resolve("Cargo.toml"), "[workspace.package]\nversion = \"1.0.0\"\n");
+        Files.writeString(repo.resolve("gradle.properties"), "nanofaasCoreVersion=1.0.0\n");
+        Path wrapper = repo.resolve("gradlew");
+        Files.writeString(wrapper, "#!/bin/sh\nset -eu\nout=${CARGO_TARGET_DIR:-target}\nmkdir -p \"$out\"\ntouch \"$out/xtask\"\n"
+                + "python3 -c 'import selected_host_paths'\n");
+        Files.writeString(repo.resolve("selected_host_paths.py"), "# imported by xtask\n");
+        assertThat(wrapper.toFile().setExecutable(true)).isTrue();
+        git(repo, "init", "-q");
+        git(repo, "add", ".");
+        git(repo, "commit", "-qm", "Fixture");
+        Files.writeString(root.resolve("bom.yaml"), "schemaVersion: 1\nsources:\n  " + role + ": {git: '"
+                + repo.toRealPath().toUri() + "', rev: '" + git(repo, "rev-parse", "HEAD") + "', version: '" + version + "'}\n");
+        Files.writeString(root.resolve("recipe.yaml"), "schemaVersion: 3\nname: mixed\ncontrolPlane: {modules: [], build: {mode: "
+                + ("rust".equals(role) ? "rust" : "jvm") + "}}\n");
+        return GradleRunner.create().withProjectDir(root.toFile()).withPluginClasspath()
+                .withArguments("validateRecipe", "-Precipe=recipe.yaml");
+    }
+
+    @Test
+    void pinnedRustRemainsReusableAfterCargo() throws Exception {
+        var runner = pinned("rust", "1.0.0");
+        runner.build();
+        runner.build();
+    }
+
+    @Test
+    void pinnedRustMustMatchWorkspaceVersion() throws Exception {
+        assertThat(pinned("rust", "2.0.0").buildAndFail().getOutput()).contains("version", "2.0.0", "1.0.0");
+    }
+
+    @Test
+    void pinnedJavaMustMatchCoreVersion() throws Exception {
+        assertThat(pinned("java", "2.0.0").buildAndFail().getOutput()).contains("version", "2.0.0", "1.0.0");
     }
 }

@@ -44,7 +44,8 @@ enum RecipeRole {
         boolean rust = RecipeRust.selected(data);
         boolean components = !data.path("functions").isEmpty() || !data.path("services").isEmpty();
         boolean supported = switch (this) {
-            case LEGACY, PLATFORM -> !cliOnly || server;
+            case LEGACY -> (!cliOnly || server) && (recipe.declaredVersion() < 3 || !components || !server || cliOnly);
+            case PLATFORM -> !cliOnly || server;
             case JAVA -> server && !rust && (cliOnly || !components);
             case RUST -> server && rust && (cliOnly || !components);
             case FUNCTIONS -> !server && !cliOnly;

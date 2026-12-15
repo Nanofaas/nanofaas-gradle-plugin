@@ -33,9 +33,16 @@ final class RecipeCatalog {
 
     static Resolved resolve(Path root, JsonNode component, Path recipe, String kind, JsonNode bomSources,
                             Path sdkOverride) {
+        return resolve(root, component, recipe, kind, bomSources, sdkOverride, null);
+    }
+
+    static Resolved resolve(Path root, JsonNode component, Path recipe, String kind, JsonNode bomSources,
+                            Path sdkOverride, Path functionsOverride) {
         String name = required(component,"name"), sdk = required(component,"sdk");
         try {
-            JsonNode functions = pin(bomSources,"functions");
+            boolean localCatalog = functionsOverride != null && !component.has("source");
+            if (localCatalog) equal("functions checkout", real(root).toString(), real(functionsOverride).toString());
+            JsonNode functions = localCatalog ? null : pin(bomSources,"functions");
             JsonNode source = component.get("source");
             if (source == null) source = functions;
             checkBom(source,functions);
@@ -44,6 +51,7 @@ final class RecipeCatalog {
             Path implementation = implementationDirectory(family,sdk);
             var impl = implementation(name,sdk,implementation);
             JsonNode metadata = metadata(family,implementation,source);
+            if (localCatalog) ((ObjectNode) metadata).put("local", true);
             if ("dockerfile".equals(sdk)) {
                 if (component.has("sdkSource")) throw new GradleException("Dockerfile services cannot select an SDK");
                 return new Resolved(impl,null,null,metadata,null);

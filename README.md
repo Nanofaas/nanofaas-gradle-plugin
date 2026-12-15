@@ -108,6 +108,9 @@ need a checkout. For a Rust server, substitute `-PnanofaasRustDir` for
 
 For pinned platform builds, `bom.yaml` schema 1 supplies `sources` keyed by
 `java`, `rust`, `functions` and `sdks` with Git URL, full revision and version.
+The Java pin must match `nanofaasCoreVersion` in `gradle.properties`, and the
+Rust pin must match `workspace.package.version` in `Cargo.toml`. Pinned Rust
+builds write Cargo outputs to the platform's `build/recipe-cargo/<revision>`.
 Component-only builds do not need a BOM. `-PnanofaasSdksDir` is supported for
 standalone Java composites whose resolved SDK matches the pin. Local overrides
 block publication. In the Rust checkout, native `kind: nanofaas-rust` recipes
@@ -122,8 +125,11 @@ hash covers the original input. Each component carries source information
 and `files` with report-relative paths and SHA-256 hashes. Image-only builds
 use a null artifact and an empty file list. Rust CLI outputs live under
 `cli/` with their own manifest. SDK consumers include `sdkSource`.
-Only `publishRecipe` pushes. Multi-platform publication uses the component
-Buildx workflow.
+Keep `-PrecipeOutput` and `-PrecipeCliOutput` in separate directories. The
+plugin rejects identical or nested paths before clearing either one.
+Only `publishRecipe` pushes. Role-based and v3 builds require a digest from
+the push itself. Missing evidence fails the task with `published-unverified`.
+Multi-platform publication uses the component Buildx workflow.
 
 ## Tutorial: build a NanoFaaS distribution
 

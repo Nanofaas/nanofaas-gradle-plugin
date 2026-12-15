@@ -13,6 +13,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Properties;
 import java.util.Set;
 
 /** Each wrapper sees only its own inputs and writes to a fresh directory. */
@@ -53,8 +54,8 @@ final class RecipePlatform {
         boolean publish = action.equals("publishRecipe");
         boolean validate = action.equals("validateRecipe");
         JsonNode data = recipe.data();
-        try {
-            Path temp = Files.createTempDirectory(scratch, "selection-");
+        try (var staging = new RecipeOutput.Staging(scratch)) {
+            Path temp = staging.path;
             if (data.has("controlPlane")) {
                 prepare(temp, RecipeRust.selected(data) ? "rust" : "java");
             }
@@ -74,9 +75,14 @@ final class RecipePlatform {
                 for (Part part : parts) delegate(part, action);
                 return;
             }
-            String folder = cliOnly ? "recipe-cli/" : "recipes/";
-            Path output = RecipeOutput.resolve(root, project.findProperty(cliOnly ? "recipeCliOutput" : "recipeOutput"),
-                    project.getLayout().getBuildDirectory().dir(folder + data.get("name").asText()).get().getAsFile().toPath());
+            String name = data.get("name").asText();
+            var build = project.getLayout().getBuildDirectory();
+            Path full = RecipeOutput.resolve(root, project.findProperty("recipeOutput"),
+                    build.dir("recipes/" + name).get().getAsFile().toPath());
+            Path cli = RecipeOutput.resolve(root, project.findProperty("recipeCliOutput"),
+                    build.dir("recipe-cli/" + name).get().getAsFile().toPath());
+            if (data.has("controlPlane")) RecipeOutput.requireSeparate(recipe.source(), root, full, cli);
+            Path output = cliOnly ? cli : full;
             for (Part part : parts) RecipeOutput.requireOwned(recipe.source(), output, part.checkout());
             RecipeOutput.claim(recipe.source(), output, root);
             ObjectNode combined = RecipeArtifacts.report(recipe, List.of(), List.of(),
@@ -97,7 +103,7 @@ final class RecipePlatform {
             Path report = output.resolve(RecipeArtifacts.REPORT);
             RecipeArtifacts.writeReport(report, combined);
             if (publish) {
-                RecipeArtifacts.publish(exec, project.getProviders().gradleProperty("recipeDocker").getOrElse("docker"), report);
+                RecipeArtifacts.publish(exec, project.getProviders().gradleProperty("recipeDocker").getOrElse("docker"), report, false);
             }
         } catch (IOException e) {
             throw new GradleException("Cannot verify platform assembly", e);
@@ -114,6 +120,12 @@ final class RecipePlatform {
                 : root.resolve(override.toString()).toRealPath();
         if (checkout.equals(root) || !Files.isExecutable(checkout.resolve("gradlew"))) {
             throw fail("Expected a separate " + role + " checkout with an executable gradlew");
+        }
+        if (!functions && override == null) {
+            String version = role.equals("rust")
+                    ? RecipeRust.workspaceVersion(checkout.resolve("Cargo.toml"), recipe.source())
+                    : javaVersion(checkout);
+            RecipeCatalog.equal(role + " version", pin.get("version").asText(), version);
         }
         ObjectNode selection = recipe.data().deepCopy();
         selection.put("schemaVersion", 3);
@@ -140,6 +152,14 @@ final class RecipePlatform {
         parts.add(new Part(role, checkout, override != null || pin.has("path"), input, temp.resolve(role), wanted));
     }
 
+    private static String javaVersion(Path checkout) throws IOException {
+        Properties properties = new Properties();
+        try (var reader = Files.newBufferedReader(checkout.resolve("gradle.properties"))) {
+            properties.load(reader);
+        }
+        return properties.getProperty("nanofaasCoreVersion", "");
+    }
+
     private void rebase(JsonNode source, Path temp) {
         if (source.has("path")) {
             Path path = recipe.source().toAbsolutePath().getParent().resolve(source.get("path").asText()).normalize();
@@ -163,8 +183,15 @@ final class RecipePlatform {
     private void delegate(Part part, String task) {
         List<String> args = new ArrayList<>(List.of(part.checkout().resolve("gradlew").toString(), task,
                 "-PnanofaasRole=" + part.role(), "-Precipe=" + part.input(),
-                "-PrecipeOutput=" + part.output(), "-PrecipeCliOutput=" + part.output()));
-        if (sources != null && part.role().equals("functions")) args.add("-PnanofaasBom=" + root.resolve("bom.yaml"));
+                (cliOnly ? "-PrecipeCliOutput=" : "-PrecipeOutput=") + part.output()));
+        if (part.role().equals("java") && project.hasProperty("nanofaasPluginDir")) {
+            // The existing Java settings file still uses the original includeBuild property.
+            args.add("-PnanofaasGradlePluginDir=" + root.resolve(project.property("nanofaasPluginDir").toString()).normalize());
+        }
+        if (part.role().equals("functions")) {
+            if (sources != null) args.add("-PnanofaasBom=" + root.resolve("bom.yaml"));
+            if (part.local()) args.add("-PnanofaasFunctionsDir=" + part.checkout());
+        }
         for (String key : List.of("recipeTag","recipeBuilder","recipeDocker","nanofaasPluginDir","nanofaasSdksDir")) {
             if (project.hasProperty(key)) {
                 Object value = project.property(key);
@@ -173,6 +200,14 @@ final class RecipePlatform {
         }
         exec.exec(spec -> {
             spec.setWorkingDir(part.checkout());
+            if (part.role().equals("rust") && !part.local()) {
+                // Keep generated Cargo files out of the verified source checkout across invocations.
+                String rev = sources.at("/rust/rev").asText();
+                // xtask imports scripts from this checkout when checking crate boundaries.
+                spec.environment("PYTHONDONTWRITEBYTECODE", "1");
+                spec.environment("CARGO_TARGET_DIR", project.getLayout().getBuildDirectory()
+                        .dir("recipe-cargo/" + rev).get().getAsFile().getAbsolutePath());
+            }
             spec.commandLine(args);
         });
     }
@@ -189,6 +224,7 @@ final class RecipePlatform {
             throw fail("Incomplete or mismatched " + part.role() + " report");
         }
         if (!part.role().equals("functions")) {
+            verifyModules(child, part.role());
             for (String field : List.of("modules", "moduleSources", "effectiveModules", "requestedModules", "coreVersion")) {
                 if (child.has(field)) combined.set(field, child.get(field));
             }
@@ -217,11 +253,29 @@ final class RecipePlatform {
         }
     }
 
+    private void verifyModules(JsonNode child, String role) {
+        List<String> requested = new ArrayList<>();
+        for (JsonNode module : recipe.data().at("/controlPlane/modules")) {
+            if (module.isTextual()) requested.add(module.asText());
+            else requested.add(module.path("id").asText() + (role.equals("java") ? "@" : ""));
+        }
+        // Java qualifies external IDs with their origin, verified against moduleSources by validReport.
+        List<String> actual = new ArrayList<>();
+        for (JsonNode module : child.path("modules")) {
+            String name = module.asText();
+            int qualifier = name.indexOf('@');
+            actual.add(qualifier < 0 ? name : name.substring(0, qualifier + 1));
+        }
+        if (!requested.stream().sorted().toList().equals(actual.stream().sorted().toList())) {
+            throw fail("Unexpected " + role + " module selection");
+        }
+    }
+
     private void checkPin(JsonNode actual, JsonNode expected) {
         RecipeCatalog.equal("origin", RecipeCatalog.canonical(expected.path("git").asText()),
                 RecipeCatalog.canonical(actual.path("origin").asText()));
         RecipeCatalog.equal("revision", expected.path("rev").asText(), actual.path("revision").asText());
-        if (actual.has("version")) RecipeCatalog.equal("version",expected.path("version").asText(),actual.get("version").asText());
+        RecipeCatalog.equal("version", expected.path("version").asText(), actual.path("version").asText());
         if (actual.path("dirty").asBoolean(true) || actual.path("local").asBoolean(true)) throw fail("Unverified checkout");
     }
 
