@@ -1,0 +1,6 @@
+schemaVersion: 3
+name: demo
+functions:
+  - name: word-stats
+    sdk: python
+    container: {image: ws}

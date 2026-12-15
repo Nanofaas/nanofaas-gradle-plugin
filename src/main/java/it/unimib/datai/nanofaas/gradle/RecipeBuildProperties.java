@@ -68,7 +68,7 @@ final class RecipeBuildProperties {
 
     static Map<String, Map<String, String>> byProject(JsonNode data) {
         Map<String, Map<String, String>> projects = new LinkedHashMap<>();
-        putNative(projects, CONTROL_PLANE, data.get("controlPlane"));
+        putNative(projects, CONTROL_PLANE, data.path("controlPlane"));
         JsonNode functions = data.path("functions");
         for (JsonNode function : functions) {
             String sdk = function.get("sdk").asText();

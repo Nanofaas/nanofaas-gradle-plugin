@@ -1,0 +1,91 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "NanoFaaS distribution recipe v3",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "name"],
+  "properties": {
+    "schemaVersion": {"const": 3},
+    "name": {"$ref": "recipe-v2.schema.json#/$defs/slug"},
+    "registry": {"$ref": "recipe-v2.schema.json#/properties/registry"},
+    "controlPlane": {"$ref": "recipe-v2.schema.json#/properties/controlPlane"},
+    "cli": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["build"],
+      "properties": {
+        "build": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["mode"],
+          "properties": {"mode": {"enum": ["jvm", "rust"]}}
+        }
+      }
+    },
+    "functions": {"type": "array", "items": {"$ref": "#/$defs/function"}},
+    "services": {"type": "array", "items": {"$ref": "#/$defs/service"}}
+  },
+  "anyOf": [
+    {"required": ["controlPlane"]},
+    {"required": ["functions"], "properties": {"functions": {"minItems": 1}}},
+    {"required": ["services"], "properties": {"services": {"minItems": 1}}}
+  ],
+  "dependentRequired": {"cli": ["controlPlane"]},
+  "if": {"properties": {"controlPlane": {"properties": {"build": {"properties": {"mode": {"const": "rust"}}}}}}},
+  "then": {"properties": {"cli": {"properties": {"build": {"properties": {"mode": {"const": "rust"}}}}}}},
+  "else": {"properties": {"cli": {"properties": {"build": {"properties": {"mode": {"const": "jvm"}}}}}}},
+  "$defs": {
+    "origin": {
+      "type": "object",
+      "required": ["version"],
+      "properties": {"version": {"$ref": "recipe-v2.schema.json#/$defs/moduleVersion"}},
+      "oneOf": [
+        {
+          "required": ["path"],
+          "properties": {
+            "path": {"type": "string", "minLength": 1, "pattern": "^(?!/)(?![A-Za-z]:[\\\\/])", "not": {"pattern": "[\\u0000\\n\\r]"}}
+          }
+        },
+        {
+          "required": ["git", "rev"],
+          "properties": {
+            "git": {"type": "string", "format": "uri", "minLength": 1, "pattern": "^(?![A-Za-z][A-Za-z0-9+.-]*://[^/?#]*:[^/?#]*@)(?![^?#]*[?#])"},
+            "rev": {"type": "string", "pattern": "^[0-9a-f]{40}(?![\\s\\S])"},
+            "subdir": {"type": "string", "minLength": 1, "not": {"pattern": "[\\u0000\\n\\r]"}}
+          }
+        }
+      ]
+    },
+    "component": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "sdk"],
+      "properties": {
+        "name": {"$ref": "recipe-v2.schema.json#/$defs/slug"},
+        "sdk": {"type": "string"},
+        "source": {"$ref": "#/$defs/origin", "unevaluatedProperties": false},
+        "sdkSource": {
+          "$ref": "#/$defs/origin",
+          "required": ["id"],
+          "properties": {"id": {"$ref": "recipe-v2.schema.json#/$defs/slug"}},
+          "unevaluatedProperties": false
+        },
+        "build": {"$ref": "recipe-v2.schema.json#/$defs/javaBuild"},
+        "jvm": {"$ref": "recipe-v2.schema.json#/$defs/jvm"},
+        "container": {"$ref": "recipe-v2.schema.json#/$defs/container"}
+      },
+      "$ref": "recipe-v2.schema.json#/$defs/nativeHasNoJvm",
+      "if": {"properties": {"sdk": {"enum": ["java", "java-lite"]}}},
+      "then": {"required": ["build"]},
+      "else": {"required": ["container"], "properties": {"build": false, "jvm": false}}
+    },
+    "function": {
+      "$ref": "#/$defs/component",
+      "properties": {"sdk": {"$ref": "recipe-v2.schema.json#/$defs/function/properties/sdk"}}
+    },
+    "service": {
+      "$ref": "#/$defs/component",
+      "properties": {"sdk": {"$ref": "recipe-v2.schema.json#/$defs/service/properties/sdk"}}
+    }
+  }
+}

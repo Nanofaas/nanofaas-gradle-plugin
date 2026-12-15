@@ -59,25 +59,33 @@ final class RecipeTasks {
 
     private final Project root;
     private final RecipeReader.Document recipe;
+    private final boolean cliOnly;
     private List<Target> targets;
 
-    private RecipeTasks(Project root, RecipeReader.Document recipe) {
+    private RecipeTasks(Project root, RecipeReader.Document recipe, boolean cliOnly) {
         this.root = root;
         this.recipe = recipe;
+        this.cliOnly = cliOnly;
     }
 
     /** @param recipe the validated recipe, or null when {@code -Precipe} is absent (only the catalog works) */
-    static void register(Project root, RecipeReader.Document recipe) {
-        RecipeTasks recipeTasks = new RecipeTasks(root, recipe);
-        root.getTasks().register("listRecipeFunctions", task -> {
-            task.setGroup(GROUP);
-            task.setDescription("Lists the function implementations a recipe can select.");
-            task.doLast(ignored -> {
-                recipeTasks.catalog().forEach(RecipeTasks::printImplementation);
-                System.out.println("Services:");
-                recipeTasks.serviceCatalog().forEach(RecipeTasks::printImplementation);
+    static void register(Project root, RecipeReader.Document recipe, RecipeRole role, boolean cliOnly) {
+        RecipeTasks recipeTasks = new RecipeTasks(root, recipe, cliOnly);
+        if (role == RecipeRole.PLATFORM) {
+            registerPlatform(root, recipe);
+            return;
+        }
+        if (role == RecipeRole.LEGACY || role == RecipeRole.FUNCTIONS) {
+            root.getTasks().register("listRecipeFunctions", task -> {
+                task.setGroup(GROUP);
+                task.setDescription("Lists the function implementations a recipe can select.");
+                task.doLast(ignored -> {
+                    recipeTasks.catalog().forEach(RecipeTasks::printImplementation);
+                    System.out.println("Services:");
+                    recipeTasks.serviceCatalog().forEach(RecipeTasks::printImplementation);
+                });
             });
-        });
+        }
         root.getTasks().register("validateRecipe", task -> {
             task.setGroup(GROUP);
             task.setDescription("Validates -Precipe and previews modules, build tasks, artifacts and images.");
@@ -103,6 +111,18 @@ final class RecipeTasks {
                 }
                 RecipeArtifacts.register(root, recipe, recipeTasks.targets, recipeTasks.modules());
                 if (selection != null && selection.core() != null) VerifyJavaModules.register(root, selection);
+            });
+        }
+    }
+
+    private static void registerPlatform(Project root, RecipeReader.Document recipe) {
+        for (String name : List.of("validateRecipe", "assembleRecipe", "assembleRecipeCli", "publishRecipe")) {
+            root.getTasks().register(name, task -> {
+                task.setGroup(GROUP);
+                task.doLast(ignored -> {
+                    requireRecipe(recipe, name);
+                    throw RecipeReader.failure(recipe.source(), name + " requires the platform component builders");
+                });
             });
         }
     }
@@ -178,7 +198,7 @@ final class RecipeTasks {
             resolved.add(new Target("controlPlane", "control-plane", "control-plane", "rust", controlPlaneMode,
                     null, null, null, "control-plane/", image(data.path("controlPlane"), "controlPlane", images),
                     null, null, null));
-        } else {
+        } else if (data.has("controlPlane") && !cliOnly) {
             Project controlPlane = root.findProject(":control-plane");
             if (controlPlane == null) {
                 throw fail("controlPlane: project :control-plane is not available in this build");
@@ -192,13 +212,20 @@ final class RecipeTasks {
                     RecipeBuildProperties.effectiveNative(data.path("controlPlane"))));
         }
 
-        resolveComponents(data.path("functions"), "functions", "function", catalog(), images, resolved);
-        resolveComponents(data.path("services"), "services", "service", serviceCatalog(), images, resolved);
+        if (!cliOnly && !data.path("functions").isEmpty()) {
+            resolveComponents(data.path("functions"), "functions", "function", catalog(), images, resolved);
+        }
+        if (!cliOnly && !data.path("services").isEmpty()) {
+            resolveComponents(data.path("services"), "services", "service", serviceCatalog(), images, resolved);
+        }
         // A CLI build can run alongside clean or tests on a different host from the server.
         root.getGradle().getTaskGraph().whenReady(graph -> {
             if (graph.hasTask(":assembleRecipeCli") && !graph.hasTask(":validateRecipe")
                     && !graph.hasTask(":stageRecipe") && !graph.hasTask(":assembleRecipe")) {
                 return;
+            }
+            if (cliOnly) {
+                throw fail("Request the full recipe task explicitly when combining it with assembleRecipeCli");
             }
             boolean needsImageBuilder = needsImageBuilder(graph.hasTask(":stageRecipe"),
                     graph.hasTask(":assembleRecipe"), graph.hasTask(":publishRecipe"));
@@ -330,9 +357,12 @@ final class RecipeTasks {
         System.out.println("Recipe " + recipe.data().get("name").asText() + ": " + recipe.source()
                 + " (sha256 " + recipe.sourceSha256() + ")");
         System.out.println("Tag: " + recipe.effectiveTag());
-        System.out.println("Control-plane modules: " + (modules.isEmpty() ? "(core only)" : String.join(", ", modules)));
+        if (recipe.data().has("controlPlane")) {
+            System.out.println("Control-plane modules: " + (modules.isEmpty() ? "(core only)" : String.join(", ", modules)));
+        }
         if (recipe.data().path("cli").isObject()) {
-            System.out.println("CLI artifact: :nanofaas-cli:distZip (included in full assembly)");
+            String builder = RecipeRust.selected(recipe.data()) ? "cargo xtask recipe cli" : ":nanofaas-cli:distZip";
+            System.out.println("CLI artifact: " + builder + " (included in full assembly)");
         }
         List<String> platforms = RecipeBuildx.platforms(recipe.data());
         String buildx = platforms == null ? "" : " (docker buildx build --platform " + String.join(",", platforms)

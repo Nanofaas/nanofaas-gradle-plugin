@@ -229,6 +229,61 @@ class RecipePluginTest {
         assertThat(projectDir.resolve("build/recipe-cli/demo/nanofaas-cli.zip")).hasContent("cli");
     }
 
+    private static final String V3_HEADER = "schemaVersion: 3\nname: demo\n";
+
+    @Test
+    void functionsRoleValidatesARecipeWithoutServer() throws IOException {
+        multirepoRecipe("functions-only.yaml");
+        assertThat(run("validateRecipe", "-PnanofaasRole=functions", "-Precipe=recipe.yaml").getOutput())
+                .contains("word-stats").doesNotContain("Control-plane modules:");
+        assertThat(projectDir.resolve("markers")).doesNotExist();
+    }
+
+    @Test
+    void componentRolesRejectRecipesBeyondTheirCapabilitiesBeforeSelectingAnything() throws IOException {
+        multirepoRecipe("mixed.yaml");
+        for (String role : List.of("java", "rust", "functions", "sdks")) {
+            assertThat(fails("assembleRecipe", "-PnanofaasRole=" + role, "-Precipe=recipe.yaml"))
+                    .contains("platform", "./gradlew assembleRecipe -Precipe=").doesNotContain("Unknown control-plane module");
+        }
+    }
+
+    @Test
+    void cliOnlyResolvesModulesWithoutRequiringFunctionOrServerBuildTasks() throws IOException {
+        write("platform/control-plane/build.gradle", "");
+        recipe(V3_HEADER + CP_JVM + "functions: [{name: absent, sdk: java, build: {mode: jvm}}]\n");
+        run("clean", ":assembleRecipeCli", "-PnanofaasRole=java", "-Precipe=recipe.yaml");
+        assertThat(projectDir.resolve("build/recipe-cli/demo/nanofaas-cli.zip")).hasContent("cli");
+    }
+
+    @Test
+    void platformSettingsAcceptServerRecipesWithoutAnyJavaProjects() throws IOException {
+        write("settings.gradle", "plugins { id 'io.github.nanofaas.build' }\n");
+        recipe(V3_HEADER + "controlPlane: {modules: [external], build: {mode: jvm}}\n"
+                + "cli: {build: {mode: jvm}}\n");
+        assertThat(run("tasks", "--all", "-PnanofaasRole=platform", "-Precipe=recipe.yaml").getOutput())
+                .contains("assembleRecipeCli", "assembleRecipe", "validateRecipe");
+    }
+
+    @Test
+    void rustSettingsLeaveNativeRecipeToTheWrapper() throws IOException {
+        write("gradle.properties", "nanofaasRole=rust\n");
+        write("build.gradle", "tasks.register('assembleRecipeCli') { doLast { println 'native wrapper owns CLI' } }");
+        recipe("kind: nanofaas-rust\nmodules: []\n");
+        assertThat(run("assembleRecipeCli", "-Precipe=recipe.yaml").getOutput()).contains("native wrapper owns CLI");
+    }
+
+    @Test
+    void taskVisibilityFollowsRepositoryRoleWithoutRecipe() {
+        assertThat(run("tasks", "--all", "-PnanofaasRole=sdks").getOutput())
+                .doesNotContain("validateRecipe", "assembleRecipe", "listRecipeFunctions");
+        assertThat(run("tasks", "--all", "-PnanofaasRole=java").getOutput())
+                .contains("validateRecipe", "assembleRecipe").doesNotContain("listRecipeFunctions");
+        assertThat(run("tasks", "--all", "-PnanofaasRole=functions").getOutput())
+                .contains("listRecipeFunctions", "validateRecipe").doesNotContain("assembleRecipeCli");
+        assertThat(fails("tasks", "-PnanofaasRole=invalid")).contains("nanofaasRole", "invalid");
+    }
+
     @Test
     void fullAssemblyIncludesOptInCliArtifactAndSize() throws IOException {
         recipe(V2_HEADER + "controlPlane: {modules: [], build: {mode: jvm}}\ncli: {build: {mode: jvm}}\n");
@@ -1917,6 +1972,12 @@ class RecipePluginTest {
         write("platform/modules/" + id + "/build.gradle", "");
         write("platform/modules/" + id + "/module.properties", "schemaVersion=1\nid=" + id
                 + "\ndefaultEnabled=false\nrequires.strong=\nrequires.weak=\nrequires.oneOf=\nconflicts=" + conflicts + "\n");
+    }
+
+    private void multirepoRecipe(String filename) throws IOException {
+        try (var source = getClass().getResourceAsStream("/multirepo/" + filename)) {
+            Files.copy(java.util.Objects.requireNonNull(source), projectDir.resolve("recipe.yaml"));
+        }
     }
 
     private void recipe(String content) throws IOException {

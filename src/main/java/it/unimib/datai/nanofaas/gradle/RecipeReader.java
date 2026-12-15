@@ -43,33 +43,43 @@ public final class RecipeReader {
                     .pathType(PathType.LEGACY).locale(Locale.ENGLISH).build()));
     private static final Map<Integer, Schema> SCHEMAS = Map.of(
             1, REGISTRY.getSchema(SchemaLocation.of("classpath:" + SCHEMA_RESOURCE)),
-            2, REGISTRY.getSchema(SchemaLocation.of("classpath:" + SCHEMA_V2_RESOURCE)));
+            2, REGISTRY.getSchema(SchemaLocation.of("classpath:" + SCHEMA_V2_RESOURCE)),
+            3, REGISTRY.getSchema(SchemaLocation.of("classpath:recipes/recipe-v3.schema.json")));
     private static final Schema TAG_SCHEMA = REGISTRY.getSchema(SchemaLocation.of("classpath:" + SCHEMA_V2_RESOURCE + "#/$defs/tag"));
 
     /**
-     * @param data validated recipe normalised to the v2 model; callers must not mutate it
+     * @param data validated recipe (v1 normalised to v2); callers must not mutate it
      * @param effectiveTag {@code -PrecipeTag}, else {@code registry.tag}, else {@value #LOCAL_TAG}
-     * @param declaredVersion the file's own schemaVersion (1 or 2)
+     * @param declaredVersion the file's own schemaVersion (1, 2 or 3)
      */
     public record Document(Path source, JsonNode data, String sourceSha256, String effectiveTag, int declaredVersion) {
     }
 
     /** @param tagOverride value of {@code -PrecipeTag}, or null when absent */
     public Document read(Path file, String tagOverride) {
+        return read(file, tagOverride, false);
+    }
+
+    /** Returns null for a native Rust recipe delegated to the repository's xtask wrapper. */
+    Document read(Path file, String tagOverride, boolean delegateNativeRust) {
         byte[] bytes;
         try {
             bytes = Files.readAllBytes(file);
         } catch (IOException exception) {
             throw failure(file, "cannot read recipe (" + exception + ")");
         }
-        JsonNode data = toJson(file, parse(file, bytes), new StringBuilder(), new IdentityHashMap<>());
+        Object raw = parse(file, bytes);
+        if (delegateNativeRust && raw instanceof Map<?, ?> map && "nanofaas-rust".equals(map.get("kind"))) {
+            return null;
+        }
+        JsonNode data = toJson(file, raw, new StringBuilder(), new IdentityHashMap<>());
         if (!data.isObject()) {
             throw failure(file, "(root): recipe must be an object");
         }
         JsonNode version = data.path("schemaVersion");
         Schema schema = version.isIntegralNumber() ? SCHEMAS.get(version.asInt()) : null;
         if (schema == null) {
-            throw failure(file, "schemaVersion: supported versions are 1 and 2");
+            throw failure(file, "schemaVersion: supported versions are 1, 2 and 3");
         }
         List<String> errors = schema.validate(data).stream()
                 .map(error -> location(error.getInstanceLocation().toString()) + ": " + error.getMessage())
@@ -78,7 +88,7 @@ public final class RecipeReader {
             throw failure(file, String.join("\n  ", errors));
         }
         // A valid v1 document is a v2 document without the v2-only fields: only its version differs.
-        ObjectNode normalised = ((ObjectNode) data).deepCopy().put("schemaVersion", 2);
+        ObjectNode normalised = ((ObjectNode) data).put("schemaVersion", Math.max(2, version.asInt()));
         normaliseOptimization(normalised.path("controlPlane"));
         for (String collection : List.of("functions", "services")) {
             normalised.path(collection).forEach(RecipeReader::normaliseOptimization);
