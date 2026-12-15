@@ -22,6 +22,7 @@ repositories {
 
 dependencies {
     implementation 'org.yaml:snakeyaml:2.7'
+    implementation 'org.tomlj:tomlj:1.0.0'
     implementation 'com.networknt:json-schema-validator:2.0.7'
     testImplementation gradleTestKit()
     testImplementation 'org.assertj:assertj-core:3.27.7'

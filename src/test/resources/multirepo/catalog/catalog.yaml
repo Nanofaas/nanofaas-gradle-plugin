@@ -1,0 +1,7 @@
+schemaVersion: 1
+version: 2.0.0
+sdkRange: '[1.0.0,2.0.0)'
+entries:
+  echo: {path: functions/echo}
+  absent: {path: never-materialized}
+  warm: {kind: service, path: services/warm}
