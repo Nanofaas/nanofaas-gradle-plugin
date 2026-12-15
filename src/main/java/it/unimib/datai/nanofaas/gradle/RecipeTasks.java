@@ -60,17 +60,20 @@ final class RecipeTasks {
     private final Project root;
     private final RecipeReader.Document recipe;
     private final boolean cliOnly;
+    private final boolean standalone;
+    private final Map<String, RecipeCatalog.Resolved> selected = new HashMap<>();
     private List<Target> targets;
 
-    private RecipeTasks(Project root, RecipeReader.Document recipe, boolean cliOnly) {
+    private RecipeTasks(Project root, RecipeReader.Document recipe, boolean cliOnly, RecipeRole role) {
         this.root = root;
         this.recipe = recipe;
         this.cliOnly = cliOnly;
+        this.standalone = role == RecipeRole.FUNCTIONS;
     }
 
     /** @param recipe the validated recipe, or null when {@code -Precipe} is absent (only the catalog works) */
     static void register(Project root, RecipeReader.Document recipe, RecipeRole role, boolean cliOnly) {
-        RecipeTasks recipeTasks = new RecipeTasks(root, recipe, cliOnly);
+        RecipeTasks recipeTasks = new RecipeTasks(root, recipe, cliOnly, role);
         if (role == RecipeRole.PLATFORM) {
             registerPlatform(root, recipe);
             return;
@@ -109,7 +112,7 @@ final class RecipeTasks {
                         && recipeTasks.targets.stream().anyMatch(t -> t.containerBuilt() && t.name().equals("control-plane"))) {
                     throw RecipeReader.failure(recipe.source(), "External Java modules require a host builder");
                 }
-                RecipeArtifacts.register(root, recipe, recipeTasks.targets, recipeTasks.modules());
+                RecipeArtifacts.register(root, recipe, recipeTasks.targets, recipeTasks.modules(), recipeTasks.selected);
                 if (selection != null && selection.core() != null) VerifyJavaModules.register(root, selection);
             });
         }
@@ -117,14 +120,27 @@ final class RecipeTasks {
 
     private static void registerPlatform(Project root, RecipeReader.Document recipe) {
         for (String name : List.of("validateRecipe", "assembleRecipe", "assembleRecipeCli", "publishRecipe")) {
+            if (name.equals("assembleRecipeCli") && recipe != null && !recipe.data().has("controlPlane")) continue;
             root.getTasks().register(name, task -> {
                 task.setGroup(GROUP);
                 task.doLast(ignored -> {
                     requireRecipe(recipe, name);
-                    throw RecipeReader.failure(recipe.source(), name + " requires the platform component builders");
+                    new RecipePlatform(root, recipe, name.equals("assembleRecipeCli")).run(name, task.getTemporaryDir().toPath());
                 });
             });
         }
+    }
+
+    static boolean localInputs(Project project, JsonNode data) {
+        if (project.hasProperty("nanofaasSdksDir") || project.hasProperty("nanofaasRustDir")
+                || project.hasProperty("nanofaasJavaDir") || project.hasProperty("nanofaasFunctionsDir")) return true;
+        for (JsonNode module : data.at("/controlPlane/modules")) if (module.has("path")) return true;
+        for (String key : List.of("functions", "services")) {
+            for (JsonNode item : data.path(key)) {
+                if (item.path("source").has("path") || item.path("sdkSource").has("path")) return true;
+            }
+        }
+        return false;
     }
 
     /** Java implementations under {@code parentPath} depending on the SDK their directory name implies. */
@@ -170,6 +186,7 @@ final class RecipeTasks {
     }
 
     List<Implementation> catalog() {
+        if (standalone) return RecipeCatalog.list(root.getRootDir().toPath(), "function");
         Path rootDir = realPath(root.getRootDir().toPath());
         List<Implementation> implementations = new ArrayList<>(javaImplementations(rootDir, ":functions:java", false));
         for (String sdk : DOCKERFILE_SDKS) {
@@ -181,6 +198,7 @@ final class RecipeTasks {
 
     /** Java services under services/java (on :sdks:java), and Dockerfile services under runtimes/. */
     List<Implementation> serviceCatalog() {
+        if (standalone) return RecipeCatalog.list(root.getRootDir().toPath(), "service");
         Path rootDir = realPath(root.getRootDir().toPath());
         List<Implementation> implementations = new ArrayList<>(javaImplementations(rootDir, ":services:java", true));
         implementations.addAll(dockerfileImplementations(rootDir, rootDir.resolve("runtimes"), "dockerfile"));
@@ -212,11 +230,20 @@ final class RecipeTasks {
                     RecipeBuildProperties.effectiveNative(data.path("controlPlane"))));
         }
 
+        if (!cliOnly && root.hasProperty("nanofaasSdksDir")) {
+            for (String list : List.of("functions", "services")) {
+                for (JsonNode item : data.path(list)) {
+                    if (!standalone || !List.of("java", "java-lite").contains(item.path("sdk").asText())) {
+                        throw fail("-PnanofaasSdksDir requires a standalone Java builder that verifies SDK substitution");
+                    }
+                }
+            }
+        }
         if (!cliOnly && !data.path("functions").isEmpty()) {
-            resolveComponents(data.path("functions"), "functions", "function", catalog(), images, resolved);
+            resolveComponents(data.path("functions"), "functions", "function", standalone ? List.of() : catalog(), images, resolved);
         }
         if (!cliOnly && !data.path("services").isEmpty()) {
-            resolveComponents(data.path("services"), "services", "service", serviceCatalog(), images, resolved);
+            resolveComponents(data.path("services"), "services", "service", standalone ? List.of() : serviceCatalog(), images, resolved);
         }
         // A CLI build can run alongside clean or tests on a different host from the server.
         root.getGradle().getTaskGraph().whenReady(graph -> {
@@ -263,24 +290,40 @@ final class RecipeTasks {
             if (!declared.add(List.of(name, sdk))) {
                 throw fail(field + ": " + name + " (" + sdk + ") is already declared");
             }
-            Implementation implementation = available.get(List.of(name, sdk));
+            Implementation implementation;
+            if (standalone) {
+                JsonNode pins = root.hasProperty("nanofaasBom")
+                        ? RecipePlatform.sources(root.file(root.property("nanofaasBom")).toPath().getParent()) : null;
+                Path override = root.hasProperty("nanofaasSdksDir") ? root.file(root.property("nanofaasSdksDir")).toPath() : null;
+                var entry = RecipeCatalog.resolve(root.getRootDir().toPath(), component, recipe.source(), kind, pins, override);
+                selected.put(field, entry);
+                implementation = entry.implementation();
+            } else {
+                if (component.has("source") || component.has("sdkSource")) {
+                    throw fail("Explicit component sources require the functions or platform role");
+                }
+                implementation = available.get(List.of(name, sdk));
+            }
             if (implementation == null) {
                 throw fail(field + ": " + sdk + " implementation of " + name + " is not available");
             }
-            boolean java = implementation.projectPath() != null;
+            boolean java = sdk.equals("java") || sdk.equals("java-lite");
             String mode = java ? component.at("/build/mode").asText() : "container";
             if (!implementation.modes().contains(mode)) {
                 throw fail(field + ".build.mode: " + sdk + " implementation of " + name + " does not support " + mode);
             }
             // Dockerfile functions copy repository paths (sdks/, runtimes/watchdog); a Dockerfile service is self-contained.
-            Path contextDir = java ? null : kind.equals("service") ? implementation.directory() : Path.of("");
+            Path contextDir = java ? null : standalone || kind.equals("service") ? implementation.directory() : Path.of("");
             resolved.add(new Target(field, kind, name, sdk, mode,
-                    java ? implementation.projectPath() + ":" + taskName(sdk, mode) : null,
+                    java && !standalone ? implementation.projectPath() + ":" + taskName(sdk, mode) : null,
                     java ? null : implementation.directory().resolve("Dockerfile"), contextDir,
                     java ? list + "/" + sdk + "/" + name + "/" : null,
                     image(component, field, images), jvmArgs(component),
-                    sdk.equals("java-lite") && mode.equals("jvm") ? mainClass(field, implementation) : null,
+                    !standalone && sdk.equals("java-lite") && mode.equals("jvm") ? mainClass(field, implementation) : null,
                     RecipeBuildProperties.effectiveNative(component)));
+            if (standalone && java) {
+                RecipeJavaBuilder.validate(resolved.getLast(), implementation.directory());
+            }
         }
     }
 
@@ -377,6 +420,7 @@ final class RecipeTasks {
                     ? "docker build -f " + RecipeContainerBuild.DOCKERFILE + " --target " + RecipeContainerBuild.TARGET
                             + " (container builder, " + target.nativeOptions().distribution() + ")"
                     : target.task() != null ? target.task()
+                    : target.dockerfile() == null ? "./gradlew " + taskName(target.sdk(), target.mode())
                     : "docker build -f " + slash(target.dockerfile()) + " "
                             + (target.contextDir().toString().isEmpty() ? "." : slash(target.contextDir()));
             System.out.printf("  %-20s %-11s %-10s %s%s%s%n", target.name(), target.sdk(), target.mode(), build,

@@ -1,0 +1,268 @@
+package it.unimib.datai.nanofaas.gradle;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import org.gradle.api.GradleException;
+import org.gradle.api.Project;
+import org.gradle.process.ExecOperations;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+
+/** Each wrapper sees only its own inputs and writes to a fresh directory. */
+final class RecipePlatform {
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private final Project project;
+    private final RecipeReader.Document recipe;
+    private final Path root;
+    private final ExecOperations exec;
+    private final JsonNode sources;
+    private final boolean cliOnly;
+    private final List<Part> parts = new ArrayList<>();
+    private final Set<String> images = new HashSet<>();
+
+    private record Part(String role, Path checkout, boolean local, Path input, Path output,
+                        List<Expected> expected) { }
+    private record Expected(String kind, String name, String sdk, String mode, String image) { }
+
+    RecipePlatform(Project project, RecipeReader.Document recipe, boolean cliOnly) {
+        this.project = project;
+        this.recipe = recipe;
+        this.root = project.getRootDir().toPath();
+        this.exec = project.getObjects().newInstance(RecipeArtifacts.Services.class).getExec();
+        this.cliOnly = cliOnly;
+        this.sources = sources(root);
+    }
+
+    static JsonNode sources(Path root) {
+        if (!Files.exists(root.resolve("bom.yaml"))) return null;
+        JsonNode bom = RecipeCatalog.optionalYaml(root, "bom.yaml");
+        if (bom.path("schemaVersion").asInt() != 1 || !bom.path("sources").isObject()) {
+            throw new GradleException("Expected bom.yaml schemaVersion 1 and sources");
+        }
+        return bom.get("sources");
+    }
+
+    void run(String action, Path scratch) {
+        boolean publish = action.equals("publishRecipe");
+        boolean validate = action.equals("validateRecipe");
+        JsonNode data = recipe.data();
+        try {
+            Path temp = Files.createTempDirectory(scratch, "selection-");
+            if (data.has("controlPlane")) {
+                prepare(temp, RecipeRust.selected(data) ? "rust" : "java");
+            }
+            if (!cliOnly && (!data.path("functions").isEmpty() || !data.path("services").isEmpty())) {
+                prepare(temp, "functions");
+            }
+            if (publish) {
+                if (data.at("/registry/platforms").isArray()) {
+                    throw fail("Multi-platform publication requires the component buildx builder");
+                }
+                if (parts.stream().anyMatch(Part::local) || RecipeTasks.localInputs(project, data)) {
+                    throw fail("publishRecipe refuses local sources or overrides");
+                }
+                if (!data.has("registry") || images.isEmpty()) throw fail("publishRecipe needs a registry and images");
+            }
+            if (validate) {
+                for (Part part : parts) delegate(part, action);
+                return;
+            }
+            String folder = cliOnly ? "recipe-cli/" : "recipes/";
+            Path output = RecipeOutput.resolve(root, project.findProperty(cliOnly ? "recipeCliOutput" : "recipeOutput"),
+                    project.getLayout().getBuildDirectory().dir(folder + data.get("name").asText()).get().getAsFile().toPath());
+            for (Part part : parts) RecipeOutput.requireOwned(recipe.source(), output, part.checkout());
+            RecipeOutput.claim(recipe.source(), output, root);
+            ObjectNode combined = RecipeArtifacts.report(recipe, List.of(), List.of(),
+                    RecipeArtifacts.source(exec, root, output), java.util.Map.of());
+            for (Part part : parts) {
+                delegate(part, cliOnly ? "assembleRecipeCli" : "assembleRecipe");
+                merge(part, combined, output);
+            }
+            if (publish) {
+                for (JsonNode component : combined.path("components")) {
+                    for (String key : List.of("source","sdkSource")) {
+                        if (component.path(key).path("local").asBoolean() || component.path(key).path("dirty").asBoolean()) {
+                            throw fail("publishRecipe refuses local or modified inputs");
+                        }
+                    }
+                }
+            }
+            Path report = output.resolve(RecipeArtifacts.REPORT);
+            RecipeArtifacts.writeReport(report, combined);
+            if (publish) {
+                RecipeArtifacts.publish(exec, project.getProviders().gradleProperty("recipeDocker").getOrElse("docker"), report);
+            }
+        } catch (IOException e) {
+            throw new GradleException("Cannot verify platform assembly", e);
+        }
+    }
+
+    private void prepare(Path temp, String role) throws IOException {
+        boolean functions = role.equals("functions");
+        String property = "nanofaas" + Character.toUpperCase(role.charAt(0)) + role.substring(1) + "Dir";
+        Object override = project.findProperty(property);
+        JsonNode pin = sources == null ? null : sources.get(role);
+        if (override == null && pin == null) throw fail("Select " + role + " in bom.yaml or supply -P" + property);
+        Path checkout = override == null ? RecipeCatalog.checkout(root, pin, root.resolve("bom.yaml"))
+                : root.resolve(override.toString()).toRealPath();
+        if (checkout.equals(root) || !Files.isExecutable(checkout.resolve("gradlew"))) {
+            throw fail("Expected a separate " + role + " checkout with an executable gradlew");
+        }
+        ObjectNode selection = recipe.data().deepCopy();
+        selection.put("schemaVersion", 3);
+        List<Expected> wanted = new ArrayList<>();
+        if (functions) {
+            selection.remove(List.of("controlPlane", "cli"));
+            for (String key : List.of("functions", "services")) {
+                for (JsonNode item : selection.path(key)) {
+                    for (String field : List.of("source", "sdkSource")) rebase(item.path(field), temp);
+                    expected(wanted, key.equals("functions") ? "function" : "service",
+                            item.get("name").asText(), item.get("sdk").asText(), item);
+                }
+            }
+        } else {
+            selection.remove(List.of("functions", "services"));
+            selection.at("/controlPlane/modules").forEach(module -> rebase(module, temp));
+            if (!cliOnly) expected(wanted,"control-plane","control-plane",role,selection.get("controlPlane"));
+            if (cliOnly || selection.has("cli")) {
+                wanted.add(new Expected("cli","nanofaas-cli",role,role.equals("rust") ? "rust" : "jvm",null));
+            }
+        }
+        Path input = temp.resolve(role + ".json");
+        JSON.writeValue(input.toFile(), selection);
+        parts.add(new Part(role, checkout, override != null || pin.has("path"), input, temp.resolve(role), wanted));
+    }
+
+    private void rebase(JsonNode source, Path temp) {
+        if (source.has("path")) {
+            Path path = recipe.source().toAbsolutePath().getParent().resolve(source.get("path").asText()).normalize();
+            ((ObjectNode) source).put("path", temp.relativize(path).toString());
+        }
+    }
+
+    private void expected(List<Expected> list, String kind, String name, String sdk, JsonNode component) {
+        if (list.stream().anyMatch(e -> e.kind().equals(kind) && e.name().equals(name) && e.sdk().equals(sdk))) {
+            throw fail("Duplicate destination for " + kind + " " + name + " " + sdk);
+        }
+        String image = component.at("/container/image").asText(null);
+        if (image != null) {
+            String repo = recipe.data().at("/registry/repository").asText("nanofaas/" + recipe.data().get("name").asText());
+            image = repo + "/" + image + ":" + recipe.effectiveTag();
+            if (!images.add(image)) throw fail("Duplicate image " + image);
+        }
+        list.add(new Expected(kind, name, sdk, component.at("/build/mode").asText("container"), image));
+    }
+
+    private void delegate(Part part, String task) {
+        List<String> args = new ArrayList<>(List.of(part.checkout().resolve("gradlew").toString(), task,
+                "-PnanofaasRole=" + part.role(), "-Precipe=" + part.input(),
+                "-PrecipeOutput=" + part.output(), "-PrecipeCliOutput=" + part.output()));
+        if (sources != null && part.role().equals("functions")) args.add("-PnanofaasBom=" + root.resolve("bom.yaml"));
+        for (String key : List.of("recipeTag","recipeBuilder","recipeDocker","nanofaasPluginDir","nanofaasSdksDir")) {
+            if (project.hasProperty(key)) {
+                Object value = project.property(key);
+                args.add("-P" + key + "=" + (key.endsWith("Dir") ? root.resolve(value.toString()).normalize() : value));
+            }
+        }
+        exec.exec(spec -> {
+            spec.setWorkingDir(part.checkout());
+            spec.commandLine(args);
+        });
+    }
+
+    private void merge(Part part, ObjectNode combined, Path output) throws IOException {
+        Path report = part.output().resolve(RecipeArtifacts.REPORT);
+        if (Files.isSymbolicLink(part.output()) || Files.isSymbolicLink(report)) throw fail("Unsafe builder output");
+        JsonNode child = JSON.readTree(report.toFile());
+        if (!RecipeOutput.validReport(child) || child.get("schemaVersion").intValue() != 2
+                || !recipe.effectiveTag().equals(child.get("tag").asText())
+                || !recipe.data().get("name").equals(child.at("/recipe/name"))
+                || !RecipeRust.sha256(part.input()).equals(child.at("/recipe/sha256").asText())
+                || child.path("components").size() != part.expected().size()) {
+            throw fail("Incomplete or mismatched " + part.role() + " report");
+        }
+        if (!part.role().equals("functions")) {
+            for (String field : List.of("modules", "moduleSources", "effectiveModules", "requestedModules", "coreVersion")) {
+                if (child.has(field)) combined.set(field, child.get(field));
+            }
+        }
+        int index = 0;
+        for (JsonNode node : child.path("components")) {
+            Expected want = part.expected().get(index++);
+            ObjectNode component = (ObjectNode) node;
+            Expected actual = new Expected(node.path("kind").asText(), node.path("name").asText(),
+                    node.path("sdk").asText(), node.path("mode").asText(), node.at("/image/reference").asText(null));
+            if (!want.equals(actual) || (want.image() != null && !"built".equals(node.at("/image/status").asText()))) {
+                throw fail("Unexpected component for " + want.name() + " (" + want.sdk() + ")");
+            }
+            if (!node.path("source").isObject() || !node.path("files").isArray()) throw fail("Missing component evidence");
+            if (part.local()) {
+                ((ObjectNode) node.get("source")).put("local", true);
+            } else {
+                checkPin(node.get("source"), sources.get(part.role()));
+            }
+            if (part.role().equals("functions") && !want.sdk().equals("dockerfile")) {
+                if (!node.path("sdkSource").isObject()) throw fail("Missing SDK evidence");
+                if (sources != null && sources.has("sdks")) checkPin(node.get("sdkSource"), sources.get("sdks"));
+            }
+            copyFiles(part.output(), output, component, want);
+            combined.withArray("components").add(component);
+        }
+    }
+
+    private void checkPin(JsonNode actual, JsonNode expected) {
+        RecipeCatalog.equal("origin", RecipeCatalog.canonical(expected.path("git").asText()),
+                RecipeCatalog.canonical(actual.path("origin").asText()));
+        RecipeCatalog.equal("revision", expected.path("rev").asText(), actual.path("revision").asText());
+        if (actual.has("version")) RecipeCatalog.equal("version",expected.path("version").asText(),actual.get("version").asText());
+        if (actual.path("dirty").asBoolean(true) || actual.path("local").asBoolean(true)) throw fail("Unverified checkout");
+    }
+
+    private void copyFiles(Path input, Path output, JsonNode component, Expected expected) throws IOException {
+        String artifact = component.path("artifact").asText(null);
+        JsonNode files = component.path("files");
+        if (artifact == null) {
+            if (!files.isEmpty()) throw fail("Unexpected files for an image-only component");
+            return;
+        }
+        String prefix = switch (expected.kind()) {
+            case "control-plane", "cli" -> expected.kind() + "/";
+            default -> expected.kind() + "s/" + expected.sdk() + "/" + expected.name() + "/";
+        };
+        if (files.isEmpty() || !artifact.startsWith(prefix)) throw fail("Invalid artifact " + artifact);
+        boolean binary = false, manifest = false;
+        for (JsonNode file : files) {
+            String name = file.path("path").asText();
+            Path relative = Path.of(name);
+            if (relative.isAbsolute() || !relative.normalize().equals(relative)
+                    || !(artifact.endsWith("/") ? name.startsWith(artifact) : name.equals(artifact))) {
+                throw fail("Unsafe artifact path " + name);
+            }
+            Path from = input.resolve(relative);
+            if (!Files.isRegularFile(from) || !from.toRealPath().equals(input.toRealPath().resolve(relative))) {
+                throw fail("Missing or linked artifact " + name);
+            }
+            Path to = output.resolve(relative);
+            Files.createDirectories(to.getParent());
+            Files.copy(from, to);
+            String digest = RecipeRust.sha256(to);
+            if (!digest.equals(file.path("sha256").asText())) throw fail("Artifact checksum mismatch for " + name);
+            if (name.equals(component.at("/rust/manifest").asText())) manifest = true;
+            if (name.equals(prefix + (expected.kind().equals("cli") ? "nanofaas" : RecipeRust.BINARY))) {
+                binary = digest.equals(component.at("/rust/binarySha256").asText());
+            }
+        }
+        if ("rust".equals(expected.mode()) && !(binary && manifest)) throw fail("Unverified Rust artifact");
+    }
+
+    private GradleException fail(String message) {
+        return RecipeReader.failure(recipe.source(), message);
+    }
+}

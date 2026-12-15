@@ -44,7 +44,11 @@ final class RecipeRust {
     RecipeRust(Project project, RecipeReader.Document recipe) {
         Object property = project.findProperty("nanofaasRustDir");
         Path root = project.getRootDir().toPath();
-        checkout = root.resolve(property == null ? "../nanofaas-rust" : property.toString()).normalize();
+        Object role = project.findProperty("nanofaasRole");
+        if (property == null && role != null && !"rust".equals(role)) {
+            throw RecipeReader.failure(recipe.source(), "Rust builds require -PnanofaasRustDir or a pinned Rust source");
+        }
+        checkout = root.resolve(property != null ? property.toString() : role == null ? "../nanofaas-rust" : ".").normalize();
         if (!Files.isRegularFile(checkout.resolve("xtask/Cargo.toml"))) {
             throw RecipeReader.failure(recipe.source(), "cannot find the Rust xtask in " + checkout
                     + "; set -PnanofaasRustDir to the Rust checkout");
@@ -119,17 +123,47 @@ final class RecipeRust {
         }
     }
 
+    Path checkout() {
+        return checkout;
+    }
+
+    JsonNode assembleCli(ExecOperations exec, Path directory, String name) {
+        ObjectNode nativeRecipe = JSON.createObjectNode().put("kind", "nanofaas-rust").put("schemaVersion", 1)
+                .put("name", name);
+        nativeRecipe.putObject("controlPlane").put("profile", profile).put("cli", true).set("modules", selection());
+        try {
+            Path input = Files.createTempFile("nanofaas-cli-", ".json");
+            try {
+                Files.writeString(input, JSON.writeValueAsString(nativeRecipe));
+                cargo(exec, List.of("recipe", "cli", "--recipe", input.toString(), "--output", directory.toString()));
+                return readVerifiedManifest(directory, true);
+            } finally {
+                Files.deleteIfExists(input);
+            }
+        } catch (IOException exception) {
+            throw new GradleException("Cannot prepare the Rust CLI recipe", exception);
+        }
+    }
+
     JsonNode readVerifiedManifest(Path directory) {
+        return readVerifiedManifest(directory, false);
+    }
+
+    JsonNode readVerifiedManifest(Path directory, boolean cli) {
         try {
             JsonNode manifest = JSON.readTree(directory.resolve(MANIFEST).toFile());
-            Path binary = directory.resolve(BINARY);
+            Path binary = directory.resolve(cli ? "nanofaas" : BINARY);
             if (manifest == null || manifest.path("schemaVersion").asInt() != 1
                     || !manifest.path("sourceCommit").asText().matches("[0-9a-f]{40}")
                     || !manifest.path("lockfileSha256").asText().matches("[0-9a-f]{64}")
                     || !manifest.path("profile").asText().equals(profile)
                     || !manifest.path("target").isTextual() || manifest.path("target").asText().isBlank()
-                    || !manifest.path("requestedModules").equals(JSON.valueToTree(manifestModules))
-                    || !manifest.path("effectiveModules").equals(JSON.valueToTree(manifestModules))
+                    || (cli ? !"cli".equals(manifest.path("artifact").asText())
+                            || !manifest.path("modules").equals(JSON.valueToTree(manifestModules))
+                            : manifest.has("artifact")
+                            || !manifest.path("requestedModules").equals(JSON.valueToTree(manifestModules))
+                            || !manifest.path("effectiveModules").equals(JSON.valueToTree(manifestModules)))
+                    || Files.isSymbolicLink(binary) || Files.isSymbolicLink(directory.resolve(MANIFEST))
                     || !validModuleSources(manifest, manifest.path("sourceCommit").asText())
                     || !Files.isRegularFile(binary) || !Files.isExecutable(binary)
                     || !manifest.path("binarySha256").asText().equals(sha256(binary))) {
@@ -182,25 +216,37 @@ final class RecipeRust {
         }
     }
 
-    private void xtask(ExecOperations exec, List<String> command, String... tail) {
+    private ArrayNode selection() {
+        ArrayNode selection = JSON.createArrayNode();
+        for (JsonNode module : moduleSources) {
+            JsonNode resolved = module.deepCopy();
+            if (resolved.isObject() && resolved.has("path")) {
+                Path source = Path.of(resolved.path("path").asText());
+                Path absolute = canonicalOrAbsolute(recipeDirectory.resolve(source));
+                ((ObjectNode) resolved).put("path", absolute.toString());
+            }
+            selection.add(resolved);
+        }
+        return selection;
+    }
+
+    private void cargo(ExecOperations exec, List<String> command) {
         String cargo = System.getenv().getOrDefault("CARGO", "cargo");
         List<String> args = new ArrayList<>(List.of(cargo, "run", "-p", "xtask", "--locked", "--"));
         args.addAll(command);
+        exec.exec(spec -> {
+            spec.setWorkingDir(checkout.toFile());
+            spec.commandLine(args);
+        });
+    }
+
+    private void xtask(ExecOperations exec, List<String> command, String... tail) {
+        List<String> args = new ArrayList<>(command);
         Path selection = null;
         try {
             if (moduleSources.stream().anyMatch(JsonNode::isObject)) {
                 selection = Files.createTempFile("nanofaas-module-sources-", ".json");
-                ArrayNode json = JSON.createArrayNode();
-                for (JsonNode module : moduleSources) {
-                    JsonNode resolved = module.deepCopy();
-                    if (resolved.isObject() && resolved.has("path")) {
-                        Path source = Path.of(resolved.path("path").asText());
-                        Path absolute = canonicalOrAbsolute(source.isAbsolute() ? source : recipeDirectory.resolve(source));
-                        ((ObjectNode) resolved).put("path", absolute.toString());
-                    }
-                    json.add(resolved);
-                }
-                Files.writeString(selection, JSON.writeValueAsString(json) + "\n");
+                Files.writeString(selection, JSON.writeValueAsString(selection()) + "\n");
                 args.add("--module-sources-file");
                 args.add(selection.toString());
             } else {
@@ -208,10 +254,7 @@ final class RecipeRust {
                         : List.of("--modules", String.join(",", moduleIds)));
             }
             args.addAll(List.of(tail));
-            exec.exec(spec -> {
-                spec.setWorkingDir(checkout.toFile());
-                spec.commandLine(args);
-            });
+            cargo(exec, args);
         } catch (IOException exception) {
             throw new GradleException("Cannot prepare Rust module sources from recipe " + recipeDirectory, exception);
         } finally {
@@ -253,7 +296,7 @@ final class RecipeRust {
         return source.path("registry").asText() + "/" + source.path("package").asText();
     }
 
-    private static String redactGitOrigin(String url) {
+    static String redactGitOrigin(String url) {
         String withoutQuery = url.split("[?#]", 2)[0];
         int scheme = withoutQuery.indexOf("://");
         if (scheme >= 0) {
@@ -278,7 +321,7 @@ final class RecipeRust {
         }
     }
 
-    private static String sha256(Path path) throws IOException {
+    static String sha256(Path path) throws IOException {
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             try (DigestInputStream input = new DigestInputStream(Files.newInputStream(path), digest)) {

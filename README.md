@@ -42,6 +42,89 @@ Java project into a FaaS platform. NanoFaaS pins the plugin version through
 The first Portal release is a prerequisite for builds that use the published ID.
 For development or before that release, use the local checkout instructions below.
 
+## Multi-repository candidate
+
+The published 0.1.8 plugin remains the legacy entry point. To exercise the
+[candidate schema](src/main/resources/recipes/recipe-v3.schema.json), use
+`pluginManagement { includeBuild(providers.gradleProperty('nanofaasPluginDir').get()) }`
+and apply `io.github.nanofaas.build` without a version. Set `nanofaasRole`
+in the consumer's `gradle.properties`.
+
+| Role | Recipe tasks |
+| --- | --- |
+| `java`, `rust` | Server and matching CLI. `assembleRecipeCli` selects just the client and its modules. |
+| `functions` | Functions and services, including `listRecipeFunctions` for explicit discovery. |
+| `platform` | Complete distributions, including mixed recipes. |
+| `sdks` | The SDK build owns its lifecycle. No distribution tasks. |
+| Unset | Existing Java monorepo behavior, including the legacy adjacent Rust default. |
+
+Versions 1 and 2 retain their schemas. Version 3 permits a server, functions,
+services or a combination. It requires work and a matching server for a CLI.
+A Java CLI uses `cli.build.mode: jvm`, a Rust CLI uses `rust`.
+
+```yaml
+schemaVersion: 3
+name: example
+functions:
+  - name: word-stats
+    sdk: python
+    container: {image: word-stats}
+```
+
+A catalog has `schemaVersion: 1`, a SemVer `version` and an `entries` map
+from ID to relative `path`. Mark services with `kind: service`. The functions
+catalog declares `sdkRange`, for example `'[1.0.0,2.0.0)'`. The implementation's
+`deploy.yaml` may further restrict it. Family directories have a
+`function.yaml` with schema version 1, name and description. Each runtime
+has its own directory. An SDK entry has `sdk.yaml` with schema version 1,
+`id`, `runtime` and a relative `templates` directory. Single entries outside
+a catalog declare their own version.
+
+Add `source` to select a different catalog or standalone family.
+Use `sdkSource` with an additional `id` to select an SDK origin for the
+given toolchain. Each source takes `git`, full commit `rev`, `version` and
+optional `subdir`, or a recipe-relative `path` and `version`. Only use trusted
+sources. Validation can execute Gradle settings and native dependency tools.
+A conflicting dependency fails validation. The recipe never updates a lock.
+
+- Python and Rust use the manifest and Git pin in `uv.lock` or `Cargo.lock`.
+- Java, Java Lite, JavaScript, Go and Bash declare `sdkSource` in the
+  implementation's `deploy.yaml`. Java uses its own wrapper and a verified
+  Gradle composite selected by `NANOFAAS_SDK`. Standalone native compilation
+  uses the host builder. Go verifies the module, tag and checksum.
+  JavaScript uses the prepared npm archive with SDK `npmIntegrity`.
+  Bash uses the watchdog image identified by the SDK's `watchdogDigest`.
+
+From the platform, supply component roots explicitly for local development.
+The component wrappers must load the same plugin. Only selected components
+need a checkout. For a Rust server, substitute `-PnanofaasRustDir` for
+`-PnanofaasJavaDir`.
+
+```sh
+./gradlew assembleRecipe -Precipe=recipes/local-demo.yaml \\
+  -PnanofaasPluginDir=/work/nanofaas-gradle-plugin \\
+  -PnanofaasJavaDir=/work/java -PnanofaasFunctionsDir=/work/functions
+```
+
+For pinned platform builds, `bom.yaml` schema 1 supplies `sources` keyed by
+`java`, `rust`, `functions` and `sdks` with Git URL, full revision and version.
+Component-only builds do not need a BOM. `-PnanofaasSdksDir` is supported for
+standalone Java composites whose resolved SDK matches the pin. Local overrides
+block publication. In the Rust checkout, native `kind: nanofaas-rust` recipes
+delegate to xtask even when the candidate is loaded. Cargo remains usable
+directly.
+
+`validateRecipe` checks the selection without compiling functions.
+`assembleRecipe` never pushes. The platform checks the projected recipe
+hash, requested components and staged file checksums before writing
+`build/recipes/<name>/distribution.json`. Its schema stays at 2 and its recipe
+hash covers the original input. Each component carries source information
+and `files` with report-relative paths and SHA-256 hashes. Image-only builds
+use a null artifact and an empty file list. Rust CLI outputs live under
+`cli/` with their own manifest. SDK consumers include `sdkSource`.
+Only `publishRecipe` pushes. Multi-platform publication uses the component
+Buildx workflow.
+
 ## Tutorial: build a NanoFaaS distribution
 
 ### 1. Get NanoFaaS
@@ -200,7 +283,7 @@ and `moduleSources` with each module's origin, version and revision.
 Use `schemaVersion: 2` and `controlPlane.build.mode: rust`. The plugin
 delegates the exact module selection and build to the Rust checkout's
 `xtask`. Cargo and the Rust toolchain must be on the build host. By
-default the checkout is `../nanofaas-rust` relative to the Gradle project.
+default the legacy checkout is `../nanofaas-rust` relative to the Gradle project.
 Use `-PnanofaasRustDir=/path/to/nanofaas-rust` to select a clean checkout
 that contains `scripts/stage-control-plane-rootfs.sh`.
 

@@ -150,6 +150,10 @@ class RecipeCatalogTest {
         write(sdk,"sdks/java-lite/build.gradle","plugins { id 'java-library' }\ngroup = 'io.github.nanofaas'\nversion = '1.2.3'\n");
         select("java-lite","java-lite","");
         assertThat(resolve(null).implementation().directory()).isEqualTo(java.toRealPath());
+        var local = RecipeCatalog.resolve(catalog,component,recipe,"function",null,sdk);
+        assertThat(local.sdkBuildRoot()).isEqualTo(sdk.toRealPath());
+        assertThat(local.sdkSource().path("local").asBoolean()).isTrue();
+        assertThat(local.sdkSource().path("revision").asText()).isEqualTo(rev);
         write(java,"settings.gradle","rootProject.name = 'echo'\n");
         assertThatThrownBy(() -> resolve(null)).hasMessageContaining("Gradle composite SDK");
     }

@@ -66,7 +66,7 @@ final class RecipeOutput {
 
     /** What an assembly writes at the top of its output; a report counts as evidence only among these. */
     private static final Set<String> ASSEMBLY_ENTRIES = Set.of(RecipeArtifacts.REPORT, RecipeArtifacts.REPORT + ".tmp",
-            MARKER, "control-plane", "functions", "services");
+            MARKER, "control-plane", "cli", "functions", "services");
 
     private static boolean owned(Path dir) {
         try {
@@ -133,11 +133,22 @@ final class RecipeOutput {
                 return false;
             }
             JsonNode artifact = component.path("artifact");
-            if ("rust".equals(component.path("mode").asText())
-                    && !validRustControlPlane(component, artifact)) {
+            boolean cli = "cli".equals(component.path("kind").asText());
+            if (cli && (!component.path("image").isNull() || !"nanofaas-cli".equals(component.path("name").asText()))) {
                 return false;
             }
-            boolean containerOnly = component.path("mode").asText().equals("container");
+            if ("rust".equals(component.path("mode").asText())
+                    ? !validRustArtifact(component, artifact, cli)
+                    : cli && (!"java".equals(component.path("sdk").asText())
+                        || !"jvm".equals(component.path("mode").asText())
+                        || !matches(artifact, "(cli/)?[a-zA-Z0-9._-]+\\.zip"))) {
+                return false;
+            }
+            boolean containerOnly = component.path("mode").asText().equals("container")
+                    || (component.path("mode").asText().equals("native")
+                        && "container".equals(component.at("/native/builder").asText())
+                        && component.at("/image/platforms").isArray() && !component.at("/image/platforms").isEmpty()
+                        && artifact.isNull());
             if (containerOnly ? !artifact.isNull() : !artifact.isTextual() || artifact.asText().isBlank()) {
                 return false;
             }
@@ -166,12 +177,13 @@ final class RecipeOutput {
         return true;
     }
 
-    private static boolean validRustControlPlane(JsonNode component, JsonNode artifact) {
+    private static boolean validRustArtifact(JsonNode component, JsonNode artifact, boolean cli) {
         JsonNode rust = component.path("rust");
-        return "control-plane".equals(component.path("kind").asText())
+        String directory = cli ? "cli/" : "control-plane/";
+        return (cli || "control-plane".equals(component.path("kind").asText()))
                 && "rust".equals(component.path("sdk").asText())
-                && "control-plane/".equals(artifact.asText())
-                && ("control-plane/" + RecipeRust.MANIFEST).equals(rust.path("manifest").asText())
+                && directory.equals(artifact.asText())
+                && (directory + RecipeRust.MANIFEST).equals(rust.path("manifest").asText())
                 && matches(rust.path("sourceCommit"), "[0-9a-f]{40}")
                 && matches(rust.path("binarySha256"), "[0-9a-f]{64}")
                 && matches(rust.path("profile"), "dev|release")

@@ -68,34 +68,48 @@ final class RecipeArtifacts {
     }
 
     static void register(Project root, RecipeReader.Document recipe, List<RecipeTasks.Target> targets,
-                         List<String> modules) {
+                         List<String> modules, Map<String, RecipeCatalog.Resolved> selected) {
         Path rootDir = realPath(root.getRootDir().toPath());
         Services services = root.getObjects().newInstance(Services.class);
         Path output = RecipeOutput.resolve(rootDir, root.findProperty("recipeOutput"),
                 root.getLayout().getBuildDirectory().dir("recipes/" + recipe.data().get("name").asText())
                         .get().getAsFile().toPath());
         Project cliProject = root.findProject(":nanofaas-cli");
-        boolean javaRecipe = targets.stream().noneMatch(RecipeTasks.Target::rustControlPlane);
+        boolean hasServer = recipe.data().has("controlPlane");
+        RecipeTasks.Target rustTarget = targets.stream().filter(RecipeTasks.Target::rustControlPlane)
+                .findFirst().orElse(null);
+        RecipeRust rust = rustTarget == null ? null : new RecipeRust(root, recipe);
+        boolean javaRecipe = hasServer && rust == null;
         TaskProvider<Task> cliDistZip = javaRecipe && cliProject != null
                 && cliProject.getTasks().getNames().contains("distZip")
                 ? cliProject.getTasks().named("distZip") : null;
-        Path cliOutput = root.getLayout().getBuildDirectory().dir("recipe-cli/" + recipe.data().get("name").asText())
-                .get().getAsFile().toPath();
-        root.getTasks().register("assembleRecipeCli", task -> {
+        Path cliOutput = RecipeOutput.resolve(rootDir, root.findProperty("recipeCliOutput"),
+                root.getLayout().getBuildDirectory().dir("recipe-cli/" + recipe.data().get("name").asText())
+                        .get().getAsFile().toPath());
+        if (hasServer) root.getTasks().register("assembleRecipeCli", task -> {
             task.setGroup("distribution");
-            task.setDescription("Builds the Java CLI distribution for the recipe-selected control-plane modules.");
-            if (cliDistZip != null) {
+            task.setDescription("Builds only the CLI for the recipe-selected modules.");
+            if (rust != null) {
+                task.doLast(ignored -> {
+                    RecipeOutput.claim(recipe.source(), cliOutput, rootDir);
+                    ObjectNode distribution = report(recipe, List.of(), modules,
+                            source(services.getExec(), rootDir, cliOutput), Map.of());
+                    addRustCli(distribution, rust, services.getExec(), cliOutput);
+                    finish(root, services.getExec(), cliOutput, distribution, rust, 1);
+                });
+            } else if (cliDistZip != null) {
                 task.dependsOn(cliDistZip);
                 task.doLast(ignored -> {
                     Path zip = cliDistZip.get().getOutputs().getFiles().getSingleFile().toPath();
                     RecipeOutput.claim(recipe.source(), cliOutput, rootDir);
                     try {
-                        Files.copy(zip, cliOutput.resolve(zip.getFileName()), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                        Path staging = root.hasProperty("recipeCliOutput") ? Files.createDirectory(cliOutput.resolve("cli")) : cliOutput;
+                        Files.copy(zip, staging.resolve(zip.getFileName()), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
                         ObjectNode report = report(recipe, List.of(), modules,
                                 source(services.getExec(), rootDir, cliOutput), Map.of());
                         JavaSelection.recordSources(root, report);
-                        addCliComponent(report, cliOutput, zip.getFileName().toString());
-                        writeReport(cliOutput.resolve(REPORT), report);
+                        addCliComponent(report, cliOutput, cliOutput.relativize(staging.resolve(zip.getFileName())).toString().replace('\\', '/'));
+                        finish(root, services.getExec(), cliOutput, report, null, 1);
                     } catch (IOException exception) {
                         throw new GradleException("Cannot assemble CLI recipe artifact", exception);
                     }
@@ -106,10 +120,7 @@ final class RecipeArtifacts {
             }
         });
         boolean includeCli = recipe.data().path("cli").isObject();
-        if (includeCli && !javaRecipe) {
-            throw RecipeReader.failure(recipe.source(), "cli requires a Java control plane");
-        }
-        if (includeCli && cliDistZip == null) {
+        if (includeCli && javaRecipe && cliDistZip == null) {
             throw RecipeReader.failure(recipe.source(), "cli requires project :nanofaas-cli");
         }
         Object dockerProperty = root.findProperty("recipeDocker");
@@ -123,9 +134,6 @@ final class RecipeArtifacts {
                     + " registry.platforms, which this recipe does not set");
         }
 
-        RecipeTasks.Target rustTarget = targets.stream().filter(RecipeTasks.Target::rustControlPlane)
-                .findFirst().orElse(null);
-        RecipeRust rust = rustTarget == null ? null : new RecipeRust(root, recipe);
         TaskProvider<Task> validateRust = rust == null ? null : root.getTasks().register("validateRustRecipe", task -> {
             task.setDescription("Validates the Rust control-plane module selection with xtask.");
             task.doLast(ignored -> rust.validate(services.getExec()));
@@ -174,6 +182,7 @@ final class RecipeArtifacts {
                         RecipeOutput.requireOwned(recipe.source(), output, rootDir);
                         rust.assemble(services.getExec(), output.resolve(rustTarget.stagingDir()),
                                 task.getTemporaryDir().toPath(), rustTarget.image() != null);
+                        if (includeCli) rust.assembleCli(services.getExec(), output.resolve("cli"), recipe.data().get("name").asText());
                     });
                 });
         // Not a doLast of the Sync: with every Java component built in the container, the Sync has no source, is
@@ -186,8 +195,18 @@ final class RecipeArtifacts {
             }
             // A NO-SOURCE Sync also skips its own ownership check, so -x cleanRecipe must be refused here too.
             task.doFirst(ignored -> RecipeOutput.requireOwned(recipe.source(), output, rootDir));
-            task.doLast(ignored -> targets.stream().filter(target -> target.task() != null)
-                    .forEach(target -> writeRuntimeFiles(output.resolve(target.stagingDir()), target, recipe.data())));
+            task.doLast(ignored -> {
+                for (RecipeTasks.Target target : targets) {
+                    var entry = selected.get(target.field());
+                    if (target.task() != null) {
+                        writeRuntimeFiles(output.resolve(target.stagingDir()), target, recipe.data());
+                    } else if (entry != null && target.stagingDir() != null) {
+                        RecipeJavaBuilder.stage(services.getExec(), target, entry.implementation().directory(),
+                                entry.sdkBuildRoot(), entry.sdkDirectory(), entry.sdkSource().get("version").asText(),
+                                output.resolve(target.stagingDir()), task.getTemporaryDir().toPath());
+                    }
+                }
+            });
         });
         // A compile that fails after the clean must not leave the previous distribution's report behind.
         targets.stream().filter(target -> target.task() != null && !target.containerBuilt())
@@ -275,24 +294,28 @@ final class RecipeArtifacts {
                 ObjectNode distribution = report(recipe, targets, modules,
                         source(services.getExec(), rootDir, output), imageIds);
                 JavaSelection.recordSources(root, distribution);
-                if (includeCli) {
-                    Path zip = cliDistZip.get().getOutputs().getFiles().getSingleFile().toPath();
-                    addCliComponent(distribution, output, "cli/" + zip.getFileName());
+                for (int i = 0; i < targets.size(); i++) {
+                    RecipeCatalog.Resolved entry = selected.get(targets.get(i).field());
+                    if (entry == null) continue;
+                    ObjectNode item = (ObjectNode) distribution.path("components").get(i);
+                    item.set("source", entry.source());
+                    if (entry.sdkSource() != null) item.set("sdkSource", entry.sdkSource());
                 }
                 if (rust != null) {
-                    JsonNode manifest = rust.readVerifiedManifest(output.resolve(rustTarget.stagingDir()));
-                    for (JsonNode node : distribution.path("components")) {
-                        if ("control-plane".equals(node.path("kind").asText())) {
-                            ((ObjectNode) node).putObject("rust")
-                                    .put("manifest", rustTarget.stagingDir() + RecipeRust.MANIFEST)
-                                    .put("sourceCommit", manifest.path("sourceCommit").asText())
-                                    .put("profile", manifest.path("profile").asText())
-                                    .put("target", manifest.path("target").asText())
-                                    .put("binarySha256", manifest.path("binarySha256").asText());
-                        }
-                    }
+                    RecipeEvidence.rust((ObjectNode) distribution.at("/components/0"),
+                            rust.readVerifiedManifest(output.resolve(rustTarget.stagingDir())));
                 }
-                writeReport(output.resolve(REPORT), distribution);
+                if (includeCli) {
+                    if (rust != null) {
+                        recordRustCli(distribution, rust.readVerifiedManifest(output.resolve("cli"), true));
+                    } else {
+                        Path zip = cliDistZip.get().getOutputs().getFiles().getSingleFile().toPath();
+                        addCliComponent(distribution, output, "cli/" + zip.getFileName());
+                    }
+                    ArrayNode components = distribution.withArray("components");
+                    components.insert(1, components.remove(components.size() - 1));
+                }
+                finish(root, services.getExec(), output, distribution, rust, targets.size() + (includeCli ? 1 : 0));
             });
         });
         root.getTasks().named("publishRecipe", task -> {
@@ -308,6 +331,13 @@ final class RecipeArtifacts {
         // Checked once the graph is known and before any task runs, so a doomed publish builds nothing.
         root.getGradle().getTaskGraph().whenReady(graph -> {
             if (graph.hasTask(root.getPath().equals(":") ? ":publishRecipe" : root.getPath() + ":publishRecipe")) {
+                if ((root.hasProperty("nanofaasRole") || recipe.declaredVersion() >= 3)
+                        && (RecipeTasks.localInputs(root, recipe.data()) || selected.values().stream().anyMatch(entry ->
+                            entry.source().path("local").asBoolean() || entry.source().path("dirty").asBoolean()
+                            || (entry.sdkSource() != null && (entry.sdkSource().path("local").asBoolean()
+                            || entry.sdkSource().path("dirty").asBoolean()))))) {
+                    throw RecipeReader.failure(recipe.source(), "publishRecipe refuses local sources or overrides");
+                }
                 if (recipe.data().path("registry").isMissingNode()) {
                     throw RecipeReader.failure(recipe.source(), "publishRecipe requires a registry section");
                 }
@@ -641,6 +671,33 @@ final class RecipeArtifacts {
         }
     }
 
+    private static void addRustCli(ObjectNode report, RecipeRust rust, ExecOperations exec, Path output) {
+        recordRustCli(report, rust.assembleCli(exec, output.resolve("cli"), report.at("/recipe/name").asText()));
+    }
+
+    private static void recordRustCli(ObjectNode report, JsonNode manifest) {
+        ObjectNode cli = report.withArray("components").addObject().put("kind", "cli").put("name", "nanofaas-cli")
+                .put("sdk", "rust").put("mode", "rust").put("artifact", "cli/").putNull("image");
+        RecipeEvidence.rust(cli, manifest);
+    }
+
+    private static void finish(Project root, ExecOperations exec, Path output, ObjectNode report, RecipeRust rust, int expected) {
+        JsonNode source = provenance(exec, root.getRootDir().toPath(), report.path("source"), false);
+        JsonNode rustSource = rust == null ? null : provenance(exec, rust.checkout(), source(exec, rust.checkout(), output),
+                root.hasProperty("nanofaasRustDir"));
+        RecipeEvidence.finish(report, output, source, rustSource, expected);
+        writeReport(output.resolve(REPORT), report);
+    }
+
+    private static ObjectNode provenance(ExecOperations exec, Path root, JsonNode state, boolean override) {
+        String origin = git(exec, root, "remote", "get-url", "origin");
+        ObjectNode source = JSON.createObjectNode().put("origin", origin == null ? "local" : RecipeRust.redactGitOrigin(origin))
+                .put("local", override || origin == null);
+        source.set("revision", state.path("revision").isMissingNode() ? NullNode.instance : state.path("revision"));
+        source.set("dirty", state.path("dirty").isMissingNode() ? NullNode.instance : state.path("dirty"));
+        return source;
+    }
+
     private static void addCliComponent(ObjectNode report, Path output, String artifact) {
         try {
             report.withArray("components").addObject().put("kind", "cli").put("name", "nanofaas-cli")
@@ -667,6 +724,10 @@ final class RecipeArtifacts {
         for (RecipeTasks.Target target : targets) {
             ObjectNode component = components.addObject().put("kind", target.kind()).put("name", target.name())
                     .put("sdk", target.sdk()).put("mode", target.mode()).put("artifact", target.stagingDir());
+            if (target.containerBuilt() && target.image() != null && RecipeBuildx.platforms(recipe.data()) != null) {
+                // Buildx's recipe-native stage emits only an OCI image. Its local context is not a binary.
+                component.putNull("artifact");
+            }
             if (target.controlPlane() && identity != null) {
                 if (identity.variant() != null) {
                     component.put("variant", identity.variant());

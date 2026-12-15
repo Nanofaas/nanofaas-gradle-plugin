@@ -28,6 +28,11 @@ final class RecipeCatalog {
     private RecipeCatalog() { }
 
     static Resolved resolve(Path root, JsonNode component, Path recipe, String kind, JsonNode bomSources) {
+        return resolve(root, component, recipe, kind, bomSources, null);
+    }
+
+    static Resolved resolve(Path root, JsonNode component, Path recipe, String kind, JsonNode bomSources,
+                            Path sdkOverride) {
         String name = required(component,"name"), sdk = required(component,"sdk");
         try {
             JsonNode functions = pin(bomSources,"functions");
@@ -57,12 +62,20 @@ final class RecipeCatalog {
                         .put("version",required(nativePin,"version"));
             }
             checkBom(requested,sdks);
-            Entry sdkEntry = entry(checkout(root,requested,recipe),id,"sdk");
+            if (sdkOverride != null && (!List.of("java", "java-lite").contains(sdk) || requested.has("path"))) {
+                throw new GradleException("The selected SDK cannot be overridden by this builder");
+            }
+            Entry sdkEntry = entry(sdkOverride == null ? checkout(root,requested,recipe) : real(sdkOverride),id,"sdk");
             assertVersion(requested,sdkEntry.version());
             String runtime = required(sdkEntry.descriptor(),"runtime");
             equal("runtime",sdk.equals("bash") ? "exec" : sdk,runtime);
             directory(sdkEntry.directory(),required(sdkEntry.descriptor(),"templates"));
-            JsonNode sdkSource = metadata(sdkEntry,sdkEntry.directory(),requested);
+            JsonNode sdkSource = metadata(sdkEntry,sdkEntry.directory(),sdkOverride == null ? requested : null);
+            if (sdkOverride != null) {
+                equal("override origin", canonical(required(requested, "git")), canonical(required(sdkSource, "origin")));
+                equal("override revision", required(requested, "rev"), required(sdkSource, "revision"));
+                ((ObjectNode) sdkSource).put("local", true);
+            }
             NativeSdkEvidence.verify(implementation,sdk,sdkEntry.directory(),sdkEntry.root(),nativePin,sdkSource);
             CatalogVersion.require(sdkEntry.version(),family.range());
             CatalogVersion.require(sdkEntry.version(),deploy.path("sdkRange").textValue());
@@ -295,7 +308,12 @@ final class RecipeCatalog {
     }
 
     static String canonical(String url) {
-        return cleanGit(url).replaceFirst("/$","").replaceFirst("\\.git$","");
+        URI uri = URI.create(cleanGit(url));
+        if ("file".equals(uri.getScheme())) {
+            Path path = Path.of(uri);
+            return (Files.exists(path) ? real(path) : path.normalize()).toUri().toString().replaceFirst("/$", "");
+        }
+        return url.replaceFirst("/$","").replaceFirst("\\.git$","");
     }
 
     static String git(Path dir,String... args) {
