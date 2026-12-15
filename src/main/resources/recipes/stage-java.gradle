@@ -1,0 +1,24 @@
+// The component wrapper supplies the producer and its output locations.
+import groovy.json.JsonOutput
+
+gradle.projectsEvaluated {
+    if (gradle.parent != null) return
+    def project = gradle.rootProject
+    def producer = project.tasks.named(System.getenv('NANOFAAS_JAVA_PRODUCER'))
+    def mainClass = producer.name == 'installDist' ? project.extensions.getByName('application').mainClass.get() : null
+    project.tasks.register('nanofaasLocateJavaArtifact') {
+        dependsOn(producer)
+        doLast {
+            def task = producer.get()
+            File artifact
+            switch (task.name) {
+                case 'nativeCompile': artifact = task.outputFile.get().asFile; break
+                case 'installDist': artifact = new File(task.destinationDir, 'lib'); break
+                case 'bootJar': artifact = task.archiveFile.get().asFile; break
+                default: throw new GradleException("Unsupported Java producer ${task.name}")
+            }
+            def result = [artifact: artifact.absolutePath, mainClass: mainClass]
+            new File(System.getenv('NANOFAAS_JAVA_RESULT')).text = JsonOutput.toJson(result)
+        }
+    }
+}
