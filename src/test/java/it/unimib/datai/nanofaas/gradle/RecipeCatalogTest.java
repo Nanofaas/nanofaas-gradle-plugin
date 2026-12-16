@@ -178,6 +178,24 @@ class RecipeCatalogTest {
         assertThatThrownBy(() -> resolve(null)).hasMessageContaining("1.2.4");
     }
 
+    @Test void localCloneRecordsAbsoluteOriginAsFileUri() throws Exception {
+        run(catalog,"init","-q");
+        run(catalog,"add",".");
+        run(catalog,"-c","user.name=Tests","-c","user.email=t@example.org","commit","-qm","Functions");
+        Path upstream = temp.resolve("local source");
+        run(catalog,"remote","add","origin",upstream.toString());
+        JsonNode source = resolve(null).source();
+        assertThat(source.path("local").asBoolean()).isTrue();
+        assertThat(source.path("origin").asText()).isEqualTo(upstream.toUri().toString());
+    }
+
+    @Test void fileOriginsStayLocalEvenAtPinnedRevision() throws Exception {
+        JsonNode selected = resolve(null).sdkSource();
+        assertThat(selected.path("origin").asText()).isEqualTo(git);
+        assertThat(selected.path("revision").asText()).isEqualTo(rev);
+        assertThat(selected.path("local").asBoolean()).isTrue();
+    }
+
     @Test void remappedTransportKeepsDeclaredOriginButCannotPublishAsOfficial() throws Exception {
         Path checkout = resolve(null).sdkBuildRoot();
         run(checkout,"config","url.file:///local-mirror.insteadOf",git);

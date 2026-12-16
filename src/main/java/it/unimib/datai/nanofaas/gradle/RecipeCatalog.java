@@ -91,12 +91,15 @@ final class RecipeCatalog {
                 equal("override revision", required(requested, "rev"), required(sdkSource, "revision"));
                 ((ObjectNode) sdkSource).put("local", true);
             }
-            NativeSdkEvidence.verify(implementation,sdk,sdkEntry.directory(),sdkEntry.root(),nativePin,sdkSource);
             CatalogVersion.require(sdkEntry.version(),family.range());
             CatalogVersion.require(sdkEntry.version(),deploy.path("sdkRange").textValue());
             if (!selected.equals(implementation)) {
                 CatalogVersion.require(sdkEntry.version(),build.deploy().path("sdkRange").textValue());
             }
+            Path context = NativeSdkEvidence.prepareInputs(root, implementation, sdk, sdkEntry.root(),
+                    nativePin, source != null);
+            if (!context.equals(implementation)) impl = implementation(name, sdk, context);
+            NativeSdkEvidence.verify(context,sdk,sdkEntry.directory(),sdkEntry.root(),nativePin,sdkSource);
             return new Resolved(impl,sdkEntry.directory(),sdkEntry.root(),metadata,sdkSource,build.handler());
         } catch (GradleException ex) {
             throw RecipeReader.failure(recipe,name + "/" + sdk + ": " + ex.getMessage());
@@ -241,8 +244,10 @@ final class RecipeCatalog {
             Path top = real(Path.of(gitRoot));
             String url = spec != null && spec.has("git") ? required(spec,"git")
                     : tryGit(top,"config","--local","--get","remote.origin.url");
+            // A local git clone stores an absolute path, even when it contains spaces.
+            if (url != null && url.startsWith("/")) url = Path.of(url).normalize().toUri().toString();
             // An insteadOf mirror can provide the pinned commit for testing, never for publication.
-            boolean local = (spec != null && spec.has("path")) || url == null
+            boolean local = (spec != null && spec.has("path")) || url == null || url.startsWith("file:")
                     || !url.equals(tryGit(top,"remote","get-url","origin"));
             node.put("origin",url == null ? top.toUri().toString() : cleanGit(url))
                     .put("revision",git(top,"rev-parse","HEAD")).put("local",local)

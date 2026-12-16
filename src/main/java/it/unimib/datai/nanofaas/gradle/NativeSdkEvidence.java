@@ -87,6 +87,25 @@ final class NativeSdkEvidence {
         } catch (IllegalArgumentException ex) { throw new GradleException("Invalid Git source in lockfile"); }
     }
 
+    /** Only the calling build can supply the preparation hook, never a dependency. */
+    static Path prepareInputs(Path root, Path impl, String sdk, Path sdkRoot, JsonNode pin, boolean external) {
+        Path hook = root.resolve("gradle/prepare-recipe-inputs.py");
+        if (sdk.equals("java") || sdk.equals("java-lite") || !Files.isRegularFile(hook)) return impl;
+        try {
+            Path context = impl;
+            if (external) {
+                Path inputs = Files.createDirectories(root.resolve("build/recipe-inputs"));
+                context = Files.createTempDirectory(inputs, sdk + "-");
+            }
+            command(root, List.of("python3", regular(root, "gradle/prepare-recipe-inputs.py").toString(),
+                    impl.toString(), context.toString(), sdk, sdkRoot.toString(), pin.toString()),
+                    Map.of("GOWORK", "off"), sdk + " Docker inputs for " + impl.getFileName());
+            return context;
+        } catch (IOException ex) {
+            throw new GradleException("Cannot create isolated Docker context", ex);
+        }
+    }
+
     static void verify(Path impl,String sdk,Path sdkDir,Path sdkRoot,JsonNode nativePin,JsonNode metadata) {
         var resolved = JSON.createObjectNode().put("git",required(metadata,"origin"))
                 .put("rev",required(metadata,"revision")).put("version",required(metadata,"version"))

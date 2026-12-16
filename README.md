@@ -92,8 +92,19 @@ A conflicting dependency fails validation. The recipe never updates a lock.
   implementation's `deploy.yaml`. Java uses its own wrapper and a verified
   Gradle composite selected by `NANOFAAS_SDK`. Standalone native compilation
   uses the host builder. Go verifies the module, tag and checksum.
-  JavaScript uses the prepared npm archive with SDK `npmIntegrity`.
-  Bash uses the watchdog image identified by the SDK's `watchdogDigest`.
+  JavaScript checks the prepared npm archive against `npmIntegrity` or
+  reproduces the package from the pinned SDK. Bash verifies the watchdog
+  image digest or compares staged source files and the builder instructions.
+
+The functions build may supply `gradle/prepare-recipe-inputs.py`. For each
+selected non-Java SDK, the plugin runs that script from the calling root
+with the implementation directory, Docker context, SDK ID, SDK checkout
+and native pin (JSON). An explicit source gets an empty context under
+`build/recipe-inputs` so preparation can ignore stale local dependencies.
+The plugin checks the resulting context and passes it to Docker. The hook
+is never loaded from a selected dependency. Git origins using a filesystem
+path, a `file:` URL or a rewritten transport are marked local and cannot
+be published.
 
 From the platform, supply component roots explicitly for local development.
 The component wrappers must load the same plugin. Only selected components
