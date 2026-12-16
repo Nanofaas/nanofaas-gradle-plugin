@@ -8,6 +8,13 @@ apply from: file('gradle/dead-code.gradle')
 group = 'io.github.nanofaas'
 description = 'Compose NanoFaaS modules, validate distribution recipes and assemble their artifacts.'
 
+tasks.named('processResources') {
+    inputs.property('pluginVersion', project.version.toString())
+    filesMatching('recipes/plugin-version.txt') {
+        expand(pluginVersion: project.version.toString())
+    }
+}
+
 java {
     toolchain {
         languageVersion = JavaLanguageVersion.of(25)

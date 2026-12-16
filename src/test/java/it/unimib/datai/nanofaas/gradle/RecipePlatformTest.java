@@ -177,23 +177,33 @@ class RecipePlatformTest {
     }
 
     private GradleRunner pinned(String role, String version) throws Exception {
+        return pinned(role, version, "");
+    }
+
+    private GradleRunner pinned(String role, String version, String extra) throws Exception {
         Path repo = Files.createDirectories(root.resolve(role));
         Files.writeString(repo.resolve("Cargo.toml"), "[workspace.package]\nversion = \"1.0.0\"\n");
         Files.writeString(repo.resolve("gradle.properties"), "nanofaasCoreVersion=1.0.0\n");
         Path wrapper = repo.resolve("gradlew");
         Files.writeString(wrapper, "#!/bin/sh\nset -eu\nout=${CARGO_TARGET_DIR:-target}\nmkdir -p \"$out\"\ntouch \"$out/xtask\"\n"
-                + "python3 -c 'import selected_host_paths'\n");
+                + "python3 -c 'import selected_host_paths'\n" + extra);
         Files.writeString(repo.resolve("selected_host_paths.py"), "# imported by xtask\n");
         assertThat(wrapper.toFile().setExecutable(true)).isTrue();
         git(repo, "init", "-q");
         git(repo, "add", ".");
         git(repo, "commit", "-qm", "Fixture");
-        Files.writeString(root.resolve("bom.yaml"), "schemaVersion: 1\nsources:\n  " + role + ": {git: '"
+        Files.writeString(root.resolve("bom.yaml"), "schemaVersion: 1\nversion: 0.1.0\npluginVersion: 0.1.9-SNAPSHOT\nprofiles: {}\nimages: {}\nsources:\n  " + role + ": {git: '"
                 + repo.toRealPath().toUri() + "', rev: '" + git(repo, "rev-parse", "HEAD") + "', version: '" + version + "'}\n");
         Files.writeString(root.resolve("recipe.yaml"), "schemaVersion: 3\nname: mixed\ncontrolPlane: {modules: [], build: {mode: "
                 + ("rust".equals(role) ? "rust" : "jvm") + "}}\n");
         return GradleRunner.create().withProjectDir(root.toFile()).withPluginClasspath()
                 .withArguments("validateRecipe", "-Precipe=recipe.yaml");
+    }
+
+    @Test
+    void pinnedCheckoutChangesAreRejected() throws Exception {
+        var runner = pinned("java", "1.0.0", "echo changed >> gradle.properties\n");
+        assertThat(runner.buildAndFail().getOutput()).contains("Modified java checkout");
     }
 
     @Test

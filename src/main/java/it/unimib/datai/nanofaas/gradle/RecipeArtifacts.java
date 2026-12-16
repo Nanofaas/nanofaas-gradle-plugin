@@ -706,9 +706,11 @@ final class RecipeArtifacts {
     }
 
     private static ObjectNode provenance(ExecOperations exec, Path root, JsonNode state, boolean override) {
-        String origin = git(exec, root, "remote", "get-url", "origin");
+        String origin = git(exec, root, "config", "--local", "--get", "remote.origin.url");
+        boolean local = override || origin == null || origin.startsWith("file:") || origin.startsWith("/")
+                || !origin.equals(git(exec, root, "remote", "get-url", "origin"));
         ObjectNode source = JSON.createObjectNode().put("origin", origin == null ? "local" : RecipeRust.redactGitOrigin(origin))
-                .put("local", override || origin == null);
+                .put("local", local);
         source.set("revision", state.path("revision").isMissingNode() ? NullNode.instance : state.path("revision"));
         source.set("dirty", state.path("dirty").isMissingNode() ? NullNode.instance : state.path("dirty"));
         return source;

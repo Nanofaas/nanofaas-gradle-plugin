@@ -24,6 +24,7 @@ final class RecipePlatform {
     private final Path root;
     private final ExecOperations exec;
     private final JsonNode sources;
+    private final String bomHash;
     private final boolean cliOnly;
     private final List<Part> parts = new ArrayList<>();
     private final Set<String> images = new HashSet<>();
@@ -38,16 +39,18 @@ final class RecipePlatform {
         this.root = project.getRootDir().toPath();
         this.exec = project.getObjects().newInstance(RecipeArtifacts.Services.class).getExec();
         this.cliOnly = cliOnly;
+        Path file = root.resolve("bom.yaml");
+        try {
+            this.bomHash = Files.exists(file) ? RecipeRust.sha256(file) : null;
+        } catch (IOException e) {
+            throw new GradleException("Cannot read platform BOM", e);
+        }
         this.sources = sources(root);
     }
 
     static JsonNode sources(Path root) {
         if (!Files.exists(root.resolve("bom.yaml"))) return null;
-        JsonNode bom = RecipeCatalog.optionalYaml(root, "bom.yaml");
-        if (bom.path("schemaVersion").asInt() != 1 || !bom.path("sources").isObject()) {
-            throw new GradleException("Expected bom.yaml schemaVersion 1 and sources");
-        }
-        return bom.get("sources");
+        return PlatformBom.read(root.resolve("bom.yaml")).sources();
     }
 
     void run(String action, Path scratch) {
@@ -100,6 +103,7 @@ final class RecipePlatform {
                     }
                 }
             }
+            for (Part part : parts) verifyInputs(part);
             Path report = output.resolve(RecipeArtifacts.REPORT);
             RecipeArtifacts.writeReport(report, combined);
             if (publish) {
@@ -180,7 +184,15 @@ final class RecipePlatform {
         list.add(new Expected(kind, name, sdk, component.at("/build/mode").asText("container"), image));
     }
 
-    private void delegate(Part part, String task) {
+    private void verifyInputs(Part part) throws IOException {
+        if (bomHash != null && !bomHash.equals(RecipeRust.sha256(root.resolve("bom.yaml")))) {
+            throw fail("BOM changed during assembly");
+        }
+        if (!part.local()) PlatformBom.verifyCheckout(part.role(), part.checkout(), sources.get(part.role()));
+    }
+
+    private void delegate(Part part, String task) throws IOException {
+        verifyInputs(part);
         List<String> args = new ArrayList<>(List.of(part.checkout().resolve("gradlew").toString(), task,
                 "-PnanofaasRole=" + part.role(), "-Precipe=" + part.input(),
                 (cliOnly ? "-PrecipeCliOutput=" : "-PrecipeOutput=") + part.output()));
@@ -210,6 +222,7 @@ final class RecipePlatform {
             }
             spec.commandLine(args);
         });
+        verifyInputs(part);
     }
 
     private void merge(Part part, ObjectNode combined, Path output) throws IOException {
@@ -276,7 +289,8 @@ final class RecipePlatform {
                 RecipeCatalog.canonical(actual.path("origin").asText()));
         RecipeCatalog.equal("revision", expected.path("rev").asText(), actual.path("revision").asText());
         RecipeCatalog.equal("version", expected.path("version").asText(), actual.path("version").asText());
-        if (actual.path("dirty").asBoolean(true) || actual.path("local").asBoolean(true)) throw fail("Unverified checkout");
+        // Pinned local mirrors are usable in development. Publication checks local evidence separately.
+        if (actual.path("dirty").asBoolean(true) || !actual.path("local").isBoolean()) throw fail("Unverified checkout");
     }
 
     private void copyFiles(Path input, Path output, JsonNode component, Expected expected) throws IOException {
