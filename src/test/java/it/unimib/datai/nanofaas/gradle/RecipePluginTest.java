@@ -229,6 +229,145 @@ class RecipePluginTest {
         assertThat(projectDir.resolve("build/recipe-cli/demo/nanofaas-cli.zip")).hasContent("cli");
     }
 
+    private static final String V3_HEADER = "schemaVersion: 3\nname: demo\n";
+
+    @Test
+    void functionsRoleValidatesARecipeWithoutServer() throws Exception {
+        Map<String, String> env = Map.of("PATH", System.getenv("PATH"));
+        write("catalog.yaml", """
+                schemaVersion: 1
+                version: 1.0.0
+                sdkRange: '[1.0.0,2.0.0)'
+                entries:
+                  word-stats: {path: catalog/word-stats}
+                  unavailable: {path: does-not-exist}
+                """);
+        write("catalog/word-stats/function.yaml", "schemaVersion: 1\nname: word-stats\ndescription: Count words\n");
+        write("sdk/sdk.yaml", "schemaVersion: 1\nid: python\nruntime: python\nversion: 1.1.0\ntemplates: templates\n");
+        write("sdk/templates/hello", "template");
+        git("-C", "sdk", "init", "-q");
+        git("-C", "sdk", "add", ".");
+        git("-C", "sdk", "-c", "user.name=test", "-c", "user.email=t@example.org", "commit", "-qm", "SDK");
+        String url = projectDir.resolve("sdk").toUri().toString().replaceFirst("/$", "");
+        String rev = new String(new ProcessBuilder("git", "-C", projectDir.resolve("sdk").toString(),
+                "rev-parse", "HEAD").start().getInputStream().readAllBytes()).strip();
+        String python = "catalog/word-stats/python/";
+        write(python + "pyproject.toml", """
+                [project]
+                dependencies = ["nanofaas-sdk"]
+                [tool.uv.sources]
+                nanofaas-sdk = {git = "%s", rev = "%s"}
+                """.formatted(url, rev));
+        write(python + "uv.lock", """
+                [[package]]
+                name = "nanofaas-sdk"
+                version = "1.1.0"
+                source = { git = "%s?rev=%s#%s" }
+                """.formatted(url, rev, rev));
+        write(python + "Dockerfile", "FROM scratch\n");
+        String digest = sha256(projectDir.resolve(python + "uv.lock"));
+        multirepoRecipe("functions-only.yaml");
+        Files.writeString(projectDir.resolve("recipe.yaml"), Files.readString(projectDir.resolve("recipe.yaml"))
+                + "    sdkSource: {id: python, git: '" + url + "', rev: '" + rev + "', version: 1.1.0}\n");
+        assertThat(runner("validateRecipe", "-PnanofaasRole=functions", "-Precipe=recipe.yaml").withEnvironment(env).build().getOutput())
+                .contains("word-stats").doesNotContain("Control-plane modules:");
+        assertThat(projectDir.resolve("markers")).doesNotExist();
+        assertThat(projectDir.resolve("docker.log")).doesNotExist();
+        assertThat(runner("tasks", "--all", "-PnanofaasRole=functions", "-Precipe=recipe.yaml").withEnvironment(env).build().getOutput())
+                .doesNotContain("assembleRecipeCli");
+        runner("assembleRecipe", "-PnanofaasRole=functions", "-Precipe=recipe.yaml", docker()).withEnvironment(env).build();
+        assertThat(report().at("/components/0/sdkSource/revision").asText()).isEqualTo(rev);
+        assertThat(report().at("/components/0/files").isArray()).isTrue();
+        assertThat(report().at("/components/0/artifact").isNull()).isTrue();
+        assertThat(sha256(projectDir.resolve(python + "uv.lock"))).isEqualTo(digest);
+        assertThat(runner("publishRecipe", "-PnanofaasRole=functions", "-Precipe=recipe.yaml", docker()).withEnvironment(env).buildAndFail().getOutput())
+                .contains("local");
+        assertThat(dockerCalls()).noneMatch(call -> call.contains("push"));
+    }
+
+    @Test
+    void mixedV3RequiresThePlatformEvenWithoutAnExplicitRole() throws IOException {
+        multirepoRecipe("mixed.yaml");
+        assertThat(fails("assembleRecipe", "-Precipe=recipe.yaml")).contains("platform", "./gradlew assembleRecipe");
+    }
+
+    @Test
+    void functionsOverrideUsesTheSelectedCheckoutEvenWithABom() throws IOException {
+        write("catalog.yaml", """
+                schemaVersion: 1
+                version: 1.0.0
+                sdkRange: '[1.0.0,2.0.0)'
+                entries:
+                  worker: {kind: service, path: worker}
+                """);
+        write("worker/function.yaml", "schemaVersion: 1\nname: worker\ndescription: Background worker\nkind: service\n");
+        write("worker/dockerfile/Dockerfile", "FROM scratch\n");
+        write("bom.yaml", "schemaVersion: 1\nversion: 0.1.0\npluginVersion: "
+                + System.getProperty("nanofaas.test.pluginVersion") + "\nprofiles: {}\nimages: {}\nsources:\n  functions: {git: 'file:///missing', rev: '"
+                + "f".repeat(40) + "', version: '1.0.0'}\n");
+        recipe(V3_HEADER + "services: [{name: worker, sdk: dockerfile, container: {image: worker}}]\n");
+        var result = runner("validateRecipe", "-PnanofaasRole=functions", "-Precipe=recipe.yaml",
+                "-PnanofaasFunctionsDir=.", "-PnanofaasBom=bom.yaml")
+                .withEnvironment(Map.of("PATH", System.getenv("PATH"))).build();
+        assertThat(result.getOutput()).contains("worker/dockerfile");
+    }
+
+    @Test
+    void v3NeverSubstitutesACachedDigestForMissingPushEvidence() throws IOException {
+        recipe(PUBLISH_CP_ONLY.replace(HEADER, V3_HEADER));
+        Files.writeString(projectDir.resolve("no-digest"), "");
+        Files.writeString(projectDir.resolve("repo-digests"), "[\"registry.example:5000/team/control-plane@sha256:"
+                + "d".repeat(64) + "\"]\n");
+        assertThat(fails("publishRecipe", "-Precipe=recipe.yaml", "-PnanofaasRole=java", docker()))
+                .contains("published-unverified");
+        assertThat(report().at("/components/0/image/digest").isNull()).isTrue();
+    }
+
+    @Test
+    void componentRolesRejectRecipesBeyondTheirCapabilitiesBeforeSelectingAnything() throws IOException {
+        multirepoRecipe("mixed.yaml");
+        for (String role : List.of("java", "rust", "functions", "sdks")) {
+            assertThat(fails("assembleRecipe", "-PnanofaasRole=" + role, "-Precipe=recipe.yaml"))
+                    .contains("platform", "./gradlew assembleRecipe -Precipe=").doesNotContain("Unknown control-plane module");
+        }
+    }
+
+    @Test
+    void cliOnlyResolvesModulesWithoutRequiringFunctionOrServerBuildTasks() throws IOException {
+        write("platform/control-plane/build.gradle", "");
+        recipe(V3_HEADER + CP_JVM + "functions: [{name: absent, sdk: java, build: {mode: jvm}}]\n");
+        run("clean", ":assembleRecipeCli", "-PnanofaasRole=java", "-Precipe=recipe.yaml");
+        assertThat(projectDir.resolve("build/recipe-cli/demo/nanofaas-cli.zip")).hasContent("cli");
+    }
+
+    @Test
+    void platformSettingsAcceptServerRecipesWithoutAnyJavaProjects() throws IOException {
+        write("settings.gradle", "plugins { id 'io.github.nanofaas.build' }\n");
+        recipe(V3_HEADER + "controlPlane: {modules: [external], build: {mode: jvm}}\n"
+                + "cli: {build: {mode: jvm}}\n");
+        assertThat(run("tasks", "--all", "-PnanofaasRole=platform", "-Precipe=recipe.yaml").getOutput())
+                .contains("assembleRecipeCli", "assembleRecipe", "validateRecipe");
+    }
+
+    @Test
+    void rustSettingsLeaveNativeRecipeToTheWrapper() throws IOException {
+        write("gradle.properties", "nanofaasRole=rust\n");
+        write("build.gradle", "tasks.register('assembleRecipeCli') { doLast { println 'native wrapper owns CLI' } }");
+        recipe("kind: nanofaas-rust\nmodules: []\n");
+        assertThat(run("assembleRecipeCli", "-Precipe=recipe.yaml").getOutput()).contains("native wrapper owns CLI");
+    }
+
+    @Test
+    void taskVisibilityFollowsRepositoryRoleWithoutRecipe() {
+        assertThat(run("tasks", "--all", "-PnanofaasRole=sdks").getOutput())
+                .doesNotContain("validateRecipe", "assembleRecipe", "listRecipeFunctions");
+        assertThat(run("tasks", "--all", "-PnanofaasRole=java").getOutput())
+                .contains("validateRecipe", "assembleRecipe").doesNotContain("listRecipeFunctions");
+        assertThat(run("tasks", "--all", "-PnanofaasRole=functions").getOutput())
+                .contains("listRecipeFunctions", "validateRecipe").doesNotContain("assembleRecipeCli");
+        assertThat(fails("tasks", "-PnanofaasRole=invalid")).contains("nanofaasRole", "invalid");
+    }
+
     @Test
     void fullAssemblyIncludesOptInCliArtifactAndSize() throws IOException {
         recipe(V2_HEADER + "controlPlane: {modules: [], build: {mode: jvm}}\ncli: {build: {mode: jvm}}\n");
@@ -242,6 +381,9 @@ class RecipePluginTest {
         assertThat(RecipeOutput.validReport(report)).isTrue();
         assertThat(report.at("/components/1/sizeBytes").asLong()).isEqualTo(3);
         assertThat(report.at("/components/1/artifact").asText()).isEqualTo("cli/nanofaas-cli.zip");
+        assertThat(report.at("/components/1/files/0/path").asText()).isEqualTo("cli/nanofaas-cli.zip");
+        assertThat(report.at("/components/1/files/0/sha256").asText()).isEqualTo(sha256(output.resolve("cli/nanofaas-cli.zip")));
+        assertThat(report.at("/components/0/source/local").isBoolean()).isTrue();
     }
 
     @Test
@@ -982,6 +1124,25 @@ class RecipePluginTest {
     }
 
     @Test
+    void rustCliIsVerifiedWithoutAssemblingServerOrFunctions() throws IOException {
+        recipe("schemaVersion: 3\nname: demo\ncontrolPlane: {modules: [], build: {mode: rust}}\n"
+                + "cli: {build: {mode: rust}}\n"
+                + "functions: [{name: missing, sdk: python, container: {image: missing}}]\n");
+        Path cargo = rustCargo();
+        runner("assembleRecipeCli", "-PnanofaasRole=rust", "-Precipe=recipe.yaml",
+                "-PnanofaasRustDir=rust-checkout").withEnvironment(Map.of("CARGO", cargo.toString())).build();
+        Path cli = projectDir.resolve("build/recipe-cli/demo");
+        assertThat(cli.resolve("cli/nanofaas")).isExecutable();
+        JsonNode distribution = new ObjectMapper().readTree(cli.resolve("distribution.json").toFile());
+        assertThat(RecipeOutput.validReport(distribution)).isTrue();
+        assertThat(distribution.path("components").size()).isEqualTo(1);
+        assertThat(distribution.at("/components/0/source/local").asBoolean()).isTrue();
+        assertThat(distribution.at("/components/0/rust/binarySha256").asText()).isEqualTo(sha256(cli.resolve("cli/nanofaas")));
+        assertThat(projectDir.resolve("rust-checkout/cargo.log")).content().contains("recipe cli").doesNotContain("-- build");
+        assertThat(projectDir.resolve("build/recipes/demo")).doesNotExist();
+    }
+
+    @Test
     void rejectsRustManifestWithWrongExternalOrigin() throws IOException {
         assertExternalManifestRejected("origin");
     }
@@ -1061,6 +1222,17 @@ class RecipePluginTest {
                 shift 5
                 if [ "$1" = modules ]; then
                     if [ "$3" = --module-sources-file ]; then cat "$4" >> module-sources.log; fi
+                    exit 0
+                fi
+                if [ "$1" = recipe ]; then
+                    test "$2" = cli && test "$3" = --recipe && test "$5" = --output
+                    grep -q '"modules":\\[\\]' "$4"
+                    mkdir -p "$6"
+                    printf '#!/bin/sh\\nexit 0\\n' > "$6/nanofaas"
+                    chmod +x "$6/nanofaas"
+                    sha=$(sha256sum "$6/nanofaas")
+                    printf '{"schemaVersion":1,"artifact":"cli","modules":[],"moduleSources":[],"sourceCommit":"%040d","lockfileSha256":"%064d","profile":"release","target":"x86_64-unknown-linux-gnu","binarySha256":"%s"}\\n' \\
+                        1 1 "${sha%% *}" > "$6/artifact-manifest.json"
                     exit 0
                 fi
                 test "$1" = build
@@ -1400,6 +1572,9 @@ class RecipePluginTest {
         assertThat(staged.resolve("control-plane/config/recipe.yaml")).content().contains("profile: basic");
         assertThat(staged.resolve("control-plane/application")).doesNotExist();
         assertThat(staged.resolve("services/java/warm-echo")).isDirectory();
+        assertThat(report().at("/components/3/artifact").isNull()).isTrue();
+        assertThat(report().at("/components/3/files").isEmpty()).isTrue();
+        assertThat(RecipeOutput.validReport(report())).isTrue();
         JsonNode image = image(report(), MA_CP);
         assertThat(image.get("status").asText()).isEqualTo("built");
         assertThat(image.get("platforms").toString()).isEqualTo("[\"linux/amd64\",\"linux/arm64\"]");
@@ -1917,6 +2092,12 @@ class RecipePluginTest {
         write("platform/modules/" + id + "/build.gradle", "");
         write("platform/modules/" + id + "/module.properties", "schemaVersion=1\nid=" + id
                 + "\ndefaultEnabled=false\nrequires.strong=\nrequires.weak=\nrequires.oneOf=\nconflicts=" + conflicts + "\n");
+    }
+
+    private void multirepoRecipe(String filename) throws IOException {
+        try (var source = getClass().getResourceAsStream("/multirepo/" + filename)) {
+            Files.copy(java.util.Objects.requireNonNull(source), projectDir.resolve("recipe.yaml"));
+        }
     }
 
     private void recipe(String content) throws IOException {

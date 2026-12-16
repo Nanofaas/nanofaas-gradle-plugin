@@ -1,0 +1,9 @@
+schemaVersion: 3
+name: demo
+controlPlane:
+  modules: [missing]
+  build: {mode: jvm}
+functions:
+  - name: absent
+    sdk: java
+    build: {mode: jvm}

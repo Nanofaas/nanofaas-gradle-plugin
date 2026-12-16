@@ -154,7 +154,7 @@ class RecipeReaderTest {
     static Stream<Arguments> invalidRecipes() {
         return Stream.of(
                 Arguments.of("duplicate key", BASE + "name: other\n" + CP, "name"),
-                Arguments.of("unsupported version", "schemaVersion: 3\nname: demo\n" + CP, "supported versions are 1 and 2"),
+                Arguments.of("unsupported version", "schemaVersion: 4\nname: demo\n" + CP, "supported versions are 1, 2 and 3"),
                 Arguments.of("unknown field", BASE + "nmae: x\n" + CP, "nmae"),
                 Arguments.of("missing name", "schemaVersion: 1\n" + CP, "name"),
                 Arguments.of("missing controlPlane", BASE, "controlPlane"),
@@ -241,6 +241,44 @@ class RecipeReaderTest {
               - {name: warm-echo, sdk: java, build: {mode: native, native: {optimization: "3"}}, container: {image: echo}}
               - {name: watchdog, sdk: dockerfile, container: {image: watchdog}}
             """;
+
+    @ParameterizedTest
+    @ValueSource(ints = {1, 2})
+    void keepsDeclaredVersionAndDigestOfOriginalBytes(int version) throws Exception {
+        String original = "schemaVersion: " + version + "\nname: original\n" + CP + "# author comment\n";
+        RecipeReader.Document document = new RecipeReader().read(write(original), null);
+
+        assertThat(document.declaredVersion()).isEqualTo(version);
+        assertThat(document.sourceSha256()).isEqualTo(HexFormat.of().formatHex(
+                MessageDigest.getInstance("SHA-256").digest(original.getBytes(StandardCharsets.UTF_8))));
+    }
+
+    private static final String V3_HEADER = "schemaVersion: 3\nname: demo\n";
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "functions: []", "services: []", "functions: []\nservices: []",
+            "cli: {build: {mode: jvm}}", "cli: {build: {mode: rust}}\n" + CP,
+            "cli: {build: {mode: jvm}}\ncontrolPlane: {modules: [], build: {mode: rust}}",
+            "functions: [{name: f, sdk: python, build: {mode: jvm}}]",
+            "functions: [{name: f, sdk: java, build: {mode: jvm}, source: {git: https://example.org/f, version: 1.0.0}}]",
+            "services: [{name: s, sdk: java, build: {mode: jvm}, sdkSource: {path: ., version: 1.0.0}}]"})
+    void rejectsV3RecipesWithoutWorkWithMismatchedCliOrInvalidComponents(String body) throws IOException {
+        Path file = write(V3_HEADER + body);
+
+        assertThatThrownBy(() -> new RecipeReader().read(file, null)).isInstanceOf(GradleException.class)
+                .hasMessageContaining(file.toString()).hasMessageNotContaining("supported versions");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {CP + "cli: {build: {mode: jvm}}", "controlPlane: {modules: [], build: {mode: native}}\ncli: {build: {mode: jvm}}",
+            "controlPlane: {modules: [], build: {mode: rust}}\ncli: {build: {mode: rust}}",
+            "functions: [{name: f, sdk: python, container: {image: f}, source: {path: ../f, version: 1.0.0}}]",
+            "services: [{name: s, sdk: java, build: {mode: jvm}, source: {git: https://example.org/service, rev: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', subdir: s, version: 1.0.0}, sdkSource: {id: fork, path: ../sdk, version: 2.0.0}}]"})
+    void acceptsV3ComponentsAndCliMatchingItsServer(String body) throws IOException {
+        RecipeReader.Document document = new RecipeReader().read(write(V3_HEADER + body), null);
+        assertThat(document.declaredVersion()).isEqualTo(3);
+        assertThat(document.data().path("schemaVersion").intValue()).isEqualTo(3);
+    }
 
     @Test
     void readsV2Recipe() throws IOException {
@@ -394,7 +432,7 @@ class RecipeReaderTest {
                 Arguments.of("non-boolean provenance", head
                         + "registry: {repository: r.example, tag: t, platforms: [linux/amd64], provenance: max}\n" + cp,
                         "provenance"),
-                Arguments.of("string version", "schemaVersion: '2'\nname: demo\n" + cp, "supported versions are 1 and 2"),
+                Arguments.of("string version", "schemaVersion: '2'\nname: demo\n" + cp, "supported versions are 1, 2 and 3"),
                 Arguments.of("v1 with rust mode", BASE
                         + "controlPlane: {modules: [], build: {mode: rust}}\n", "mode"),
                 Arguments.of("rust with jvm", head

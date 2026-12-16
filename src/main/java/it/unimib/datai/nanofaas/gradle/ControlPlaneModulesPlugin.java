@@ -46,18 +46,25 @@ public final class ControlPlaneModulesPlugin implements Plugin<Settings> {
     @Override
     public void apply(Settings settings) {
         Path modulesRoot = settings.getSettingsDir().toPath().resolve("platform/modules");
-        RecipeReader.Document recipe = readRecipe(settings);
+        RecipeRole role = RecipeRole.of(settings);
+        RecipeReader.Document recipe = readRecipe(settings, role);
+        if (recipe == null && (role == RecipeRole.SDKS || role == RecipeRole.RUST
+                && settings.getStartParameter().getProjectProperties().containsKey(RECIPE_PROPERTY))) {
+            return;
+        }
+        boolean cliOnly = RecipeRole.cliOnly(settings);
+        if (recipe != null) role.requireSupported(recipe, cliOnly);
         Map<String, Path> moduleDirectories = new TreeMap<>();
-        JavaSelection selection = recipe == null || RecipeRust.selected(recipe.data())
-                ? null : JavaSelection.resolve(settings, recipe, modulesRoot);
+        JavaSelection selection = recipe == null || !role.ownsJavaModules() || !recipe.data().has("controlPlane")
+                || RecipeRust.selected(recipe.data()) ? null : JavaSelection.resolve(settings, recipe, modulesRoot);
         List<ModuleDescriptor> descriptors;
         if (recipe == null) {
-            descriptors = discover(settings, modulesRoot, moduleDirectories);
+            descriptors = role.ownsJavaModules() ? discover(settings, modulesRoot, moduleDirectories) : List.of();
         } else {
             if (selection != null) {
                 selection.modules().forEach((key, module) -> moduleDirectories.put(key, module.root()));
             }
-            includeModules(settings, modulesRoot, moduleDirectories);
+            if (role.ownsJavaModules()) includeModules(settings, modulesRoot, moduleDirectories);
             descriptors = List.of();
         }
         Set<String> moduleProjectPaths = moduleDirectories.keySet().stream()
@@ -65,22 +72,21 @@ public final class ControlPlaneModulesPlugin implements Plugin<Settings> {
         List<String> selected;
         boolean nativeBuild;
         if (recipe == null) {
-            selected = select(settings, descriptors);
+            selected = role.ownsJavaModules() ? select(settings, descriptors) : List.of();
             new ModuleConstraintResolver().validate(descriptors, selected);
             nativeBuild = isNativeBuildRequested(settings);
         } else {
             RecipeBuildProperties.rejectOwnedFlags(recipe.source(),
                     settings.getStartParameter().getProjectProperties().keySet());
-            boolean rust = RecipeRust.selected(recipe.data());
             selected = selectFromRecipe(settings, recipe, selection);
-            if (!rust) {
+            if (selection != null && !cliOnly) {
                 RecipeBuildProperties.requireBuildMetadata(recipe.source(), recipe.data(), selected);
             }
-            nativeBuild = recipeNativeBuild(settings, recipe);
+            nativeBuild = recipe.data().has("controlPlane") && role.ownsJavaModules() && recipeNativeBuild(settings, recipe);
         }
         Map<String, Map<String, String>> projectProperties =
-                recipe == null ? Map.of() : RecipeBuildProperties.byProject(recipe.data());
-        Path aotConfig = recipe == null ? null : writeAotConfig(settings, recipe);
+                recipe == null || role == RecipeRole.PLATFORM ? Map.of() : RecipeBuildProperties.byProject(recipe.data());
+        Path aotConfig = selection == null || cliOnly ? null : writeAotConfig(settings, recipe);
         settings.getGradle().beforeProject(project -> {
             // Before the build script runs: the scripts read these through project.findProperty,
             // exactly as they read the corresponding -P flags without a recipe.
@@ -91,7 +97,7 @@ public final class ControlPlaneModulesPlugin implements Plugin<Settings> {
                         .set(RecipeBuildProperties.AOT_CONFIG_PROPERTY, aotConfig.toString());
             }
             if (project.getParent() == null) {
-                RecipeTasks.register(project, recipe);
+                RecipeTasks.register(project, recipe, role, cliOnly);
                 if (selection != null) {
                     project.getExtensions().getExtraProperties().set(JavaSelection.EXTRA, selection);
                 }
@@ -102,7 +108,7 @@ public final class ControlPlaneModulesPlugin implements Plugin<Settings> {
             if (moduleProjectPaths.contains(project.getPath())) {
                 project.getPluginManager().apply(ControlPlaneModuleProjectPlugin.class);
             }
-            if (project.getPath().equals(":control-plane")) {
+            if (role.ownsJavaModules() && project.getPath().equals(":control-plane")) {
                 configureOpenApiComposition(project, moduleDirectories, selected);
             }
         });
@@ -133,7 +139,7 @@ public final class ControlPlaneModulesPlugin implements Plugin<Settings> {
         return file;
     }
 
-    private static RecipeReader.Document readRecipe(Settings settings) {
+    private static RecipeReader.Document readRecipe(Settings settings, RecipeRole role) {
         Map<String, String> properties = settings.getStartParameter().getProjectProperties();
         String file = properties.get(RECIPE_PROPERTY);
         String tag = properties.get(RECIPE_TAG_PROPERTY);
@@ -143,7 +149,8 @@ public final class ControlPlaneModulesPlugin implements Plugin<Settings> {
             }
             return null;
         }
-        return new RecipeReader().read(settings.getSettingsDir().toPath().resolve(file).normalize(), tag);
+        Path path = settings.getSettingsDir().toPath().resolve(file).normalize();
+        return new RecipeReader().read(path, tag, role == RecipeRole.RUST);
     }
 
     /** With a recipe, its module list is the only composition source: no selector, no environment. */

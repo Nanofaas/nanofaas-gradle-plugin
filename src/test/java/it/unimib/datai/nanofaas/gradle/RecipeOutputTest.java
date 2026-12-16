@@ -21,6 +21,27 @@ class RecipeOutputTest {
         return RecipeOutput.validReport(report);
     }
 
+    @Test
+    void rustCliNeedsItsOwnManifestAndBinaryDigest() {
+        ObjectNode report = JSON.createObjectNode().put("schemaVersion", 2).put("tag", "local");
+        report.putObject("recipe").put("name", "demo").put("sha256", "0".repeat(64));
+        report.putNull("source");
+        report.putArray("modules");
+        ObjectNode cli = report.putArray("components").addObject().put("kind", "cli").put("name", "nanofaas-cli")
+                .put("sdk", "rust").put("mode", "rust").put("artifact", "cli/").putNull("image");
+        ObjectNode rust = cli.putObject("rust").put("manifest", "cli/artifact-manifest.json")
+                .put("profile", "dev").put("sourceCommit", "1".repeat(40)).put("binarySha256", "2".repeat(64))
+                .put("target", "aarch64-unknown-linux-gnu");
+        assertThat(RecipeOutput.validReport(report)).isTrue();
+        cli.put("kind", "control-plane");
+        assertThat(RecipeOutput.validReport(report)).isFalse();
+        cli.put("kind", "cli").put("artifact", "cli/../other/");
+        assertThat(RecipeOutput.validReport(report)).isFalse();
+        cli.put("artifact", "cli/");
+        rust.remove("binarySha256");
+        assertThat(RecipeOutput.validReport(report)).isFalse();
+    }
+
     private static ObjectNode image(String status) {
         return JSON.createObjectNode().put("reference", "r.example/cp:1.0.0").put("status", status);
     }
