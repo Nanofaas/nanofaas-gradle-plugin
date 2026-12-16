@@ -413,6 +413,7 @@ final class RecipeTasks {
         String buildx = platforms == null ? "" : " (docker buildx build --platform " + String.join(",", platforms)
                 + ", provenance: " + (RecipeBuildx.provenance(recipe.data()) ? "max" : "off") + ")";
         for (Target target : targets) {
+            String handler = String.join(" ", RecipeArtifacts.handlerArguments(selected.get(target.field())));
             String build = target.rustControlPlane()
                     ? "cargo xtask build (" + recipe.data().at("/controlPlane/build/profile").asText("release") + ")"
                     : platforms != null && target.containerBuilt() && target.image() != null
@@ -423,7 +424,7 @@ final class RecipeTasks {
                             + " (container builder, " + target.nativeOptions().distribution() + ")"
                     : target.task() != null ? target.task()
                     : target.dockerfile() == null ? "./gradlew " + taskName(target.sdk(), target.mode())
-                    : "docker build -f " + slash(target.dockerfile()) + " "
+                    : "docker build " + (handler.isEmpty() ? "" : handler + " ") + "-f " + slash(target.dockerfile()) + " "
                             + (target.contextDir().toString().isEmpty() ? "." : slash(target.contextDir()));
             System.out.printf("  %-20s %-11s %-10s %s%s%s%n", target.name(), target.sdk(), target.mode(), build,
                     target.stagingDir() == null ? "" : " -> " + target.stagingDir(),

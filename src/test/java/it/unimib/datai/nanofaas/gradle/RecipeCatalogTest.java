@@ -133,6 +133,19 @@ class RecipeCatalogTest {
         assertThat(selected.implementation().modes()).isEqualTo(List.of("container"));
     }
 
+    @Test void declaredJavaServiceDoesNotOfferAnUnpinnedDockerfile() throws Exception {
+        Path service = catalog.resolve("services/warm");
+        write(service,"function.yaml","schemaVersion: 1\nname: warm\ndescription: Warm service\n");
+        write(service,"Dockerfile","FROM scratch\n");
+        write(service,"build.gradle","plugins { id 'java' }\n");
+        write(service,"deploy.yaml","sdkSource: " + sdkPin + "\n");
+        assertThat(RecipeCatalog.list(catalog,"service")).extracting(RecipeTasks.Implementation::sdk)
+                .containsExactly("java");
+        var bypass = JSON.createObjectNode().put("name","warm").put("sdk","dockerfile");
+        assertThatThrownBy(() -> RecipeCatalog.resolve(catalog,bypass,recipe,"service",null))
+                .isInstanceOf(org.gradle.api.GradleException.class);
+    }
+
     @Test void verifiesRealGradleCompositeWithoutCompiling() throws Exception {
         Path java = family.resolve("java-lite");
         write(java,"settings.gradle","rootProject.name = 'echo'\nincludeBuild(System.getenv('NANOFAAS_SDK'))\n");
@@ -158,13 +171,103 @@ class RecipeCatalogTest {
         assertThatThrownBy(() -> resolve(null)).hasMessageContaining("Gradle composite SDK");
     }
 
-    @Test void verifiesCargoLockAndDescriptorAgainstSelectedCrate() throws Exception {
+    @Test void declaredPythonPinAgreesWithLockEvenWithoutSubdirectory() throws Exception {
+        write(runtime,"deploy.yaml","sdkSource: " + sdkPin + "\n");
+        assertThat(resolve(null).sdkSource().path("subdir").asText()).isEqualTo("sdks/python");
+        write(runtime,"deploy.yaml","sdkSource: " + sdkPin.deepCopy().put("version","1.2.4") + "\n");
+        assertThatThrownBy(() -> resolve(null)).hasMessageContaining("1.2.4");
+    }
+
+    @Test void remappedTransportKeepsDeclaredOriginButCannotPublishAsOfficial() throws Exception {
+        Path checkout = resolve(null).sdkBuildRoot();
+        run(checkout,"config","url.file:///local-mirror.insteadOf",git);
+        var selected = resolve(null).sdkSource();
+        assertThat(selected.path("origin").asText()).isEqualTo(git);
+        assertThat(selected.path("local").asBoolean()).isTrue();
+        run(checkout,"remote","set-url","origin","https://wrong.invalid/sdk");
+        assertThatThrownBy(() -> resolve(null)).hasMessageContaining("checkout origin");
+    }
+
+    private Path rustProject() throws Exception {
         write(sdk,"sdks/rust/Cargo.toml","[package]\nname = \"nanofaas-sdk\"\nversion = \"1.2.3\"\n");
         select("rust","rust","");
         Path rust = family.resolve("rust");
         write(rust,"Cargo.toml","[dependencies]\nnanofaas-sdk = {git = \"" + git + "\", rev = \"" + rev + "\"}\n");
         write(rust,"Cargo.lock","[[package]]\nname = \"nanofaas-sdk\"\nversion = \"1.2.3\"\nsource = \"git+" + git
                 + "?rev=" + rev + "#" + rev + "\"\n");
+        return rust;
+    }
+
+    private Path rustVariant() throws Exception {
+        rustProject();
+        write(catalog,"catalog.yaml","""
+                schemaVersion: 1
+                version: 2.0.0
+                sdkRange: '[1.0.0,2.0.0)'
+                entries:
+                  echo: {path: functions/echo}
+                  matrix: {path: functions/matrix}
+                """);
+        write(catalog,"functions/matrix/function.yaml","schemaVersion: 1\nname: matrix\ndescription: Matrix\n");
+        component.put("name","matrix");
+        Path variant = catalog.resolve("functions/matrix/rust");
+        write(variant,"deploy.yaml","""
+                buildFrom: echo
+                env: {FUNCTION_HANDLER: one-shot-matrix}
+                x-cli: {build: {context: ../../echo/rust, dockerfile: Dockerfile}}
+                sdkSource: %s
+                """.formatted(sdkPin));
+        return variant.resolve("deploy.yaml");
+    }
+
+    @Test void sharedRustBuildHasOneContextAndUsesVariantHandlerOnBothImageBuilders() throws Exception {
+        rustVariant();
+        Path source = family.resolve("rust").toRealPath();
+        assertThat(resolve(null).implementation().directory()).isEqualTo(source);
+        assertThat(RecipeCatalog.list(catalog,"function")).filteredOn(i -> i.sdk().equals("rust"))
+                .extracting(RecipeTasks.Implementation::name).containsExactly("echo","matrix");
+        write(catalog,"settings.gradle","plugins { id 'io.github.nanofaas.build' }\n");
+        write(catalog,"docker","""
+                #!/bin/sh
+                case "$1 $2" in
+                  'buildx inspect') echo 'Platforms: linux/amd64' ;;
+                  'image inspect') echo 'sha256:abc' ;;
+                  *) echo "$*" >> calls ;;
+                esac
+                """);
+        Path docker = catalog.resolve("docker");
+        assertThat(docker.toFile().setExecutable(true)).isTrue();
+        component.set("sdkSource",sdkPin.deepCopy().put("id","rust"));
+        component.putObject("container").put("image","matrix");
+        for (String platforms : List.of("",", platforms: [linux/amd64]")) {
+            write(catalog,"recipe.yaml","schemaVersion: 3\nname: demo\nregistry: {repository: example.org, tag: v1"
+                    + platforms + "}\nfunctions: [" + component + "]\n");
+            org.gradle.testkit.runner.GradleRunner.create().withProjectDir(catalog.toFile()).withPluginClasspath()
+                    .withArguments("assembleRecipe","-PnanofaasRole=functions","-Precipe=recipe.yaml","-PrecipeDocker=" + docker).build();
+        }
+        assertThat(JSON.readTree(catalog.resolve("build/recipes/demo/distribution.json").toFile())
+                .at("/components/0/functionHandler").asText()).isEqualTo("one-shot-matrix");
+        assertThat(Files.readAllLines(catalog.resolve("calls"))).hasSize(2).allSatisfy(command ->
+                assertThat(command).contains("--build-arg FUNCTION_HANDLER=one-shot-matrix").endsWith(" " + source));
+    }
+
+    @Test void rejectsInvalidRustVariantBeforeBuilding() throws Exception {
+        Path deploy = rustVariant();
+        String valid = Files.readString(deploy);
+        for (String invalid : List.of(valid.replace("one-shot-matrix","invalid handler"),
+                valid.replace("FUNCTION_HANDLER","OTHER"), valid.replace("../../echo/rust","../.."),
+                valid.replace("buildFrom: echo","buildFrom: matrix"), valid.replace("buildFrom: echo","buildFrom: ../echo"),
+                valid.replace(rev,"a".repeat(40)))) {
+            Files.writeString(deploy,invalid);
+            assertThatThrownBy(() -> resolve(null)).as(invalid).isInstanceOf(org.gradle.api.GradleException.class);
+        }
+        Files.writeString(deploy,valid);
+        write(family,"rust/deploy.yaml","buildFrom: matrix\n");
+        assertThatThrownBy(() -> resolve(null)).hasMessageContaining("buildFrom");
+    }
+
+    @Test void verifiesCargoLockAndDescriptorAgainstSelectedCrate() throws Exception {
+        Path rust = rustProject();
         assertThat(resolve(null).sdkSource().path("subdir").asText()).isEqualTo("sdks/rust");
         Files.writeString(rust.resolve("Cargo.lock"),Files.readString(rust.resolve("Cargo.lock")).replace("1.2.3","1.2.4"));
         assertThatThrownBy(() -> resolve(null)).hasMessageContaining("1.2.4");

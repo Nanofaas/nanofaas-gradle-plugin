@@ -16,6 +16,7 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.HashSet;
 import java.util.Base64;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -196,14 +197,44 @@ final class NativeSdkEvidence {
         equal("npm archive",dependency,required(dep,"resolved"));
         if (!dependency.startsWith("file:")) throw new GradleException("Expected a prepared SDK npm archive");
         Path archive = regular(impl,dependency.substring(5));
-        String digest;
+        String digest = archiveIntegrity(archive);
+        equal("npm lock integrity",digest,required(dep,"integrity"));
+        JsonNode descriptor = optionalYaml(sdkDir, "sdk.yaml");
+        String expected = descriptor.has("npmIntegrity") ? required(descriptor, "npmIntegrity")
+                : npmIntegrity(sdkDir, required(source, "revision"));
+        equal("SDK prepared archive integrity", expected, digest);
+    }
+
+    private static String archiveIntegrity(Path archive) {
         try (var stream = Files.newInputStream(archive)) {
             var hash = MessageDigest.getInstance("SHA-512");
             stream.transferTo(new java.security.DigestOutputStream(java.io.OutputStream.nullOutputStream(),hash));
-            digest = "sha512-" + Base64.getEncoder().encodeToString(hash.digest());
+            return "sha512-" + Base64.getEncoder().encodeToString(hash.digest());
         } catch (Exception ex) { throw new GradleException("Cannot verify npm archive integrity"); }
-        equal("npm lock integrity",digest,required(dep,"integrity"));
-        equal("SDK prepared archive integrity",digest,required(optionalYaml(sdkDir,"sdk.yaml"),"npmIntegrity"));
+    }
+
+    // Replay the SDK release build without packaging ignored files from a previous build.
+    private static String npmIntegrity(Path sdkDir, String revision) {
+        try {
+            Path temp = Files.createTempDirectory("nanofaas-npm-");
+            try {
+                Path project = Files.createDirectory(temp.resolve("sdk"));
+                Path tar = temp.resolve("source.tar");
+                git(sdkDir, "archive", "--format=tar", "--output=" + tar, revision, ".");
+                command(project, List.of("tar", "-xf", tar.toString()), Map.of(), "SDK source archive");
+                command(project, List.of("npm", "ci", "--no-audit", "--no-fund"), Map.of(), "SDK npm ci");
+                command(project, List.of("npm", "run", "build"), Map.of(), "SDK npm build");
+                String filename = command(project, List.of("npm", "pack", "--silent", "--pack-destination",
+                        temp.toString()), Map.of(), "SDK npm pack").strip();
+                return archiveIntegrity(regular(temp, filename));
+            } finally {
+                try (var paths = Files.walk(temp)) {
+                    for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) Files.delete(path);
+                }
+            }
+        } catch (IOException ex) {
+            throw new GradleException("Cannot prepare temporary SDK npm build", ex);
+        }
     }
 
     static void verifyGo(Path impl, Path sdkDir, JsonNode source, Map<String, String> environment) {
@@ -243,7 +274,12 @@ final class NativeSdkEvidence {
     }
 
     private static void verifyWatchdog(Path impl,Path sdkDir) {
-        String digest = required(optionalYaml(sdkDir,"sdk.yaml"),"watchdogDigest");
+        JsonNode descriptor = optionalYaml(sdkDir, "sdk.yaml");
+        if (!descriptor.has("watchdogDigest")) {
+            WatchdogSource.verify(impl, sdkDir);
+            return;
+        }
+        String digest = required(descriptor, "watchdogDigest");
         if (!digest.matches("sha256:[0-9a-f]{64}")) throw new GradleException("Expected immutable watchdog image digest");
         try {
             var verifiedStages = new HashSet<String>();

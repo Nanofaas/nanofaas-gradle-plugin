@@ -22,7 +22,8 @@ final class RecipeCatalog {
     private static final String OFFICIAL_SDK = "https://github.com/Nanofaas/nanofaas-sdks";
     private static final List<String> RUNTIMES = List.of("bash","go","java","java-lite","javascript","python","rust");
     record Resolved(RecipeTasks.Implementation implementation, Path sdkDirectory, Path sdkBuildRoot,
-                    JsonNode source, JsonNode sdkSource) { }
+                    JsonNode source, JsonNode sdkSource, String functionHandler) { }
+    private record BuildContext(Path directory, JsonNode deploy, String handler) { }
     private record Entry(Path root, Path directory, JsonNode descriptor, String version, String range) { }
 
     private RecipeCatalog() { }
@@ -48,16 +49,22 @@ final class RecipeCatalog {
             checkBom(source,functions);
             Entry family = entry(source == null ? root : checkout(root,source,recipe), name, kind);
             assertVersion(source,family.version());
-            Path implementation = implementationDirectory(family,sdk);
+            Path selected = implementationDirectory(family,sdk);
+            JsonNode deploy = optionalYaml(selected,"deploy.yaml");
+            BuildContext build = buildContext(family,sdk,selected,deploy);
+            Path implementation = build.directory();
             var impl = implementation(name,sdk,implementation);
             JsonNode metadata = metadata(family,implementation,source);
             if (localCatalog) ((ObjectNode) metadata).put("local", true);
             if ("dockerfile".equals(sdk)) {
                 if (component.has("sdkSource")) throw new GradleException("Dockerfile services cannot select an SDK");
-                return new Resolved(impl,null,null,metadata,null);
+                return new Resolved(impl,null,null,metadata,null,null);
             }
-            JsonNode deploy = optionalYaml(implementation,"deploy.yaml");
-            JsonNode nativePin = NativeSdkEvidence.pin(implementation,sdk,deploy);
+            JsonNode nativePin = NativeSdkEvidence.pin(implementation,sdk,build.deploy());
+            if (sdk.equals("rust") || sdk.equals("python")) {
+                verifyDeclaredPin(deploy,nativePin);
+                if (!selected.equals(implementation)) verifyDeclaredPin(build.deploy(),nativePin);
+            }
             JsonNode sdks = pin(bomSources,"sdks");
             JsonNode requested = component.get("sdkSource");
             if (requested == null) requested = sdks;
@@ -87,7 +94,10 @@ final class RecipeCatalog {
             NativeSdkEvidence.verify(implementation,sdk,sdkEntry.directory(),sdkEntry.root(),nativePin,sdkSource);
             CatalogVersion.require(sdkEntry.version(),family.range());
             CatalogVersion.require(sdkEntry.version(),deploy.path("sdkRange").textValue());
-            return new Resolved(impl,sdkEntry.directory(),sdkEntry.root(),metadata,sdkSource);
+            if (!selected.equals(implementation)) {
+                CatalogVersion.require(sdkEntry.version(),build.deploy().path("sdkRange").textValue());
+            }
+            return new Resolved(impl,sdkEntry.directory(),sdkEntry.root(),metadata,sdkSource,build.handler());
         } catch (GradleException ex) {
             throw RecipeReader.failure(recipe,name + "/" + sdk + ": " + ex.getMessage());
         }
@@ -105,11 +115,42 @@ final class RecipeCatalog {
         for (String name : names.stream().sorted().toList()) {
             Entry family = entry(root,name,kind);
             for (String sdk : kind.equals("service") ? List.of("dockerfile","java") : RUNTIMES) {
-                if (Files.isDirectory(family.directory().resolve(sdk)) || directService(family,sdk))
-                    result.add(implementation(name,sdk,implementationDirectory(family,sdk)));
+                if (Files.isDirectory(family.directory().resolve(sdk)) || directService(family,sdk)) {
+                    Path selected = implementationDirectory(family,sdk);
+                    var build = buildContext(family,sdk,selected,optionalYaml(selected,"deploy.yaml"));
+                    result.add(implementation(name,sdk,build.directory()));
+                }
             }
         }
         return List.copyOf(result);
+    }
+
+    /** A variant names another catalog entry. The CLI context only confirms that selection. */
+    private static BuildContext buildContext(Entry family, String sdk, Path selected, JsonNode deploy) {
+        if (!deploy.has("buildFrom")) return new BuildContext(selected,deploy,null);
+        String name = required(deploy,"buildFrom");
+        if (!sdk.equals("rust") || !family.descriptor().path("kind").asText().equals("function")
+                || !Files.isRegularFile(family.root().resolve("catalog.yaml")) || !name.matches("[a-z0-9]+(-[a-z0-9]+)*"))
+            throw new GradleException("buildFrom requires a Rust function in this catalog");
+        Path source = implementationDirectory(entry(family.root(),name,"function"),sdk);
+        JsonNode sourceDeploy = optionalYaml(source,"deploy.yaml");
+        if (selected.equals(source) || sourceDeploy.has("buildFrom"))
+            throw new GradleException("buildFrom cannot form a cycle or chain");
+        String handler = required(deploy.path("env"),"FUNCTION_HANDLER");
+        if (!handler.matches("[a-zA-Z0-9][a-zA-Z0-9_-]*")) throw new GradleException("Invalid FUNCTION_HANDLER");
+        JsonNode cli = deploy.at("/x-cli/build");
+        equal("x-cli.build.context",selected.relativize(source).toString().replace('\\','/'),required(cli,"context"));
+        equal("x-cli.build.dockerfile","Dockerfile",required(cli,"dockerfile"));
+        if (!deploy.path("sdkSource").isObject()) throw new GradleException("Missing variant sdkSource");
+        return new BuildContext(source,sourceDeploy,handler);
+    }
+
+    private static void verifyDeclaredPin(JsonNode deploy, JsonNode nativePin) {
+        if (!deploy.has("sdkSource")) return;
+        if (!(deploy.path("sdkSource") instanceof ObjectNode declared)) throw new GradleException("Invalid sdkSource");
+        ObjectNode expected = declared.deepCopy();
+        if (!expected.has("subdir")) expected.put("subdir",nativePin.path("subdir").asText(""));
+        verifySdk(expected,nativePin,null);
     }
 
     private static RecipeTasks.Implementation implementation(String name, String sdk, Path directory) {
@@ -125,11 +166,14 @@ final class RecipeCatalog {
     }
 
     private static boolean directService(Entry entry, String sdk) {
-        // A catalog may register a service project directly (e.g. services/java/warm-echo).
-        return "service".equals(entry.descriptor().path("kind").asText()) && (
-                sdk.equals("java") && (Files.isRegularFile(entry.directory().resolve("build.gradle"))
-                || Files.isRegularFile(entry.directory().resolve("build.gradle.kts")))
-                || sdk.equals("dockerfile") && Files.isRegularFile(entry.directory().resolve("Dockerfile")));
+        if (!"service".equals(entry.descriptor().path("kind").asText())) return false;
+        Path project = entry.directory();
+        boolean gradle = Files.isRegularFile(project.resolve("build.gradle"))
+                || Files.isRegularFile(project.resolve("build.gradle.kts"));
+        // A Java service's runtime Dockerfile must not bypass the SDK selected by its Gradle project.
+        if (sdk.equals("java")) return gradle;
+        return sdk.equals("dockerfile") && Files.isRegularFile(project.resolve("Dockerfile"))
+                && !(gradle && optionalYaml(project,"deploy.yaml").has("sdkSource"));
     }
 
     private static Entry entry(Path input, String id, String kind) {
@@ -182,7 +226,7 @@ final class RecipeCatalog {
             // Git diagnostics may contain credential helper output or rewritten remote URLs.
             throw new GradleException("Cannot verify clean checkout of " + git + " at " + rev);
         }
-        equal("checkout origin",canonical(git),canonical(git(checkout,"remote","get-url","origin")));
+        equal("checkout origin",canonical(git),canonical(git(checkout,"config","--local","--get","remote.origin.url")));
         return subdir.isEmpty() ? checkout : directory(checkout,subdir);
     }
 
@@ -195,12 +239,14 @@ final class RecipeCatalog {
             node.put("subdir",entry.root().relativize(entry.directory()).toString());
         } else {
             Path top = real(Path.of(gitRoot));
-            String url = spec != null && spec.has("git") ? required(spec,"git") : tryGit(top,"remote","get-url","origin");
-            boolean local = (spec != null && spec.has("path")) || url == null;
+            String url = spec != null && spec.has("git") ? required(spec,"git")
+                    : tryGit(top,"config","--local","--get","remote.origin.url");
+            // An insteadOf mirror can provide the pinned commit for testing, never for publication.
+            boolean local = (spec != null && spec.has("path")) || url == null
+                    || !url.equals(tryGit(top,"remote","get-url","origin"));
             node.put("origin",url == null ? top.toUri().toString() : cleanGit(url))
                     .put("revision",git(top,"rev-parse","HEAD")).put("local",local)
-                    .put("dirty",!git(top,"status","--porcelain","--",top.relativize(entry.directory()).toString().isEmpty()
-                            ? "." : top.relativize(entry.directory()).toString()).isEmpty())
+                    .put("dirty",!git(top,"status","--porcelain","--",entry.directory().toString(),implementation.toString()).isEmpty())
                     .put("subdir",top.relativize(entry.directory()).toString());
         }
         return node;

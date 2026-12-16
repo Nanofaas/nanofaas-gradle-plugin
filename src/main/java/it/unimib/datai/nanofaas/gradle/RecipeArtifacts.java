@@ -263,6 +263,7 @@ final class RecipeArtifacts {
             if (target.image() == null) {
                 continue;
             }
+            List<String> handler = handlerArguments(selected.get(target.field()));
             if (platforms == null) {
                 images.add(root.getTasks().register("recipeImage" + images.size(), Exec.class, exec -> {
                     exec.setDescription("Builds " + target.image());
@@ -270,7 +271,7 @@ final class RecipeArtifacts {
                     if (containerBuilds.containsKey(target)) {
                         exec.dependsOn(containerBuilds.get(target));
                     }
-                    exec.commandLine(dockerBuild(docker, rootDir, output, target));
+                    exec.commandLine(dockerBuild(docker, rootDir, output, target, handler));
                     exec.doLast(ignored -> imageIds.put(target.image(),
                             imageId(services.getExec(), docker, target.image())));
                 }));
@@ -278,7 +279,7 @@ final class RecipeArtifacts {
             }
             Function<Path, List<String>> command = metadata -> RecipeBuildx.build(docker, builder, platforms,
                     provenance, target.image(), buildxSource(root, recipe, modules, services, rootDir, output, target,
-                            passThrough, containerdRepository, useLocalContainerdRepository), metadata);
+                            passThrough, containerdRepository, useLocalContainerdRepository, handler), metadata);
             buildxCommands.put(target.image(), command);
             images.add(root.getTasks().register("recipeImage" + images.size(), Exec.class, exec -> {
                 exec.setDescription("Builds " + target.image() + " for " + String.join(", ", platforms));
@@ -301,6 +302,7 @@ final class RecipeArtifacts {
                     ObjectNode item = (ObjectNode) distribution.path("components").get(i);
                     item.set("source", entry.source());
                     if (entry.sdkSource() != null) item.set("sdkSource", entry.sdkSource());
+                    if (entry.functionHandler() != null) item.put("functionHandler", entry.functionHandler());
                 }
                 if (rust != null) {
                     RecipeEvidence.rust((ObjectNode) distribution.at("/components/0"),
@@ -600,9 +602,16 @@ final class RecipeArtifacts {
         return text.toString();
     }
 
-    /** Java images build from their staged directory (the repository .dockerignore hides build/); others from the repository. */
-    static List<String> dockerBuild(String docker, Path rootDir, Path output, RecipeTasks.Target target) {
+    /** Only the selected handler may be forwarded from deploy.yaml to the image builder. */
+    static List<String> handlerArguments(RecipeCatalog.Resolved entry) {
+        return entry == null || entry.functionHandler() == null ? List.of()
+                : List.of("--build-arg", "FUNCTION_HANDLER=" + entry.functionHandler());
+    }
+
+    static List<String> dockerBuild(String docker, Path rootDir, Path output, RecipeTasks.Target target,
+                                    List<String> handler) {
         List<String> command = new ArrayList<>(List.of(docker, "build"));
+        command.addAll(handler);
         if (target.rustControlPlane()) {
             command.addAll(List.of("--platform", RecipeBuildx.hostPlatform(System.getProperty("os.arch"))));
         }
@@ -635,9 +644,11 @@ final class RecipeArtifacts {
     private static List<String> buildxSource(Project root, RecipeReader.Document recipe, List<String> modules,
                                              Services services, Path rootDir, Path output, RecipeTasks.Target target,
                                              Map<String, String> passThrough, Path containerdRepository,
-                                             boolean useLocalContainerdRepository) {
+                                             boolean useLocalContainerdRepository, List<String> handler) {
         if (!target.containerBuilt()) {
-            return List.of("-f", dockerfile(rootDir, output, target).toString(), context(rootDir, output, target).toString());
+            List<String> arguments = new ArrayList<>(handler);
+            arguments.addAll(List.of("-f", dockerfile(rootDir, output, target).toString(), context(rootDir, output, target).toString()));
+            return arguments;
         }
         String projectPath = target.task().substring(0, target.task().lastIndexOf(':'));
         List<String> arguments = new ArrayList<>(List.of("-f", rootDir.resolve(RecipeContainerBuild.DOCKERFILE).toString(),
