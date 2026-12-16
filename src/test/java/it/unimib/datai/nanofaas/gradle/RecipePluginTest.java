@@ -302,7 +302,8 @@ class RecipePluginTest {
                 """);
         write("worker/function.yaml", "schemaVersion: 1\nname: worker\ndescription: Background worker\nkind: service\n");
         write("worker/dockerfile/Dockerfile", "FROM scratch\n");
-        write("bom.yaml", "schemaVersion: 1\nversion: 0.1.0\npluginVersion: 0.1.9-SNAPSHOT\nprofiles: {}\nimages: {}\nsources:\n  functions: {git: 'file:///missing', rev: '"
+        write("bom.yaml", "schemaVersion: 1\nversion: 0.1.0\npluginVersion: "
+                + System.getProperty("nanofaas.test.pluginVersion") + "\nprofiles: {}\nimages: {}\nsources:\n  functions: {git: 'file:///missing', rev: '"
                 + "f".repeat(40) + "', version: '1.0.0'}\n");
         recipe(V3_HEADER + "services: [{name: worker, sdk: dockerfile, container: {image: worker}}]\n");
         var result = runner("validateRecipe", "-PnanofaasRole=functions", "-Precipe=recipe.yaml",

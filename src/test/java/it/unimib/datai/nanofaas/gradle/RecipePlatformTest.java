@@ -192,7 +192,8 @@ class RecipePlatformTest {
         git(repo, "init", "-q");
         git(repo, "add", ".");
         git(repo, "commit", "-qm", "Fixture");
-        Files.writeString(root.resolve("bom.yaml"), "schemaVersion: 1\nversion: 0.1.0\npluginVersion: 0.1.9-SNAPSHOT\nprofiles: {}\nimages: {}\nsources:\n  " + role + ": {git: '"
+        Files.writeString(root.resolve("bom.yaml"), "schemaVersion: 1\nversion: 0.1.0\npluginVersion: "
+                + System.getProperty("nanofaas.test.pluginVersion") + "\nprofiles: {}\nimages: {}\nsources:\n  " + role + ": {git: '"
                 + repo.toRealPath().toUri() + "', rev: '" + git(repo, "rev-parse", "HEAD") + "', version: '" + version + "'}\n");
         Files.writeString(root.resolve("recipe.yaml"), "schemaVersion: 3\nname: mixed\ncontrolPlane: {modules: [], build: {mode: "
                 + ("rust".equals(role) ? "rust" : "jvm") + "}}\n");

@@ -7,7 +7,7 @@ conflicts, composes OpenAPI documents, and validates and assembles YAML recipes.
 - Repository: `Nanofaas/nanofaas-gradle-plugin`
 - Plugin ID: `io.github.nanofaas.build`
 - Implementation artifact: `io.github.nanofaas:nanofaas-gradle-plugin`
-- Release: `0.1.8`
+- Release: `0.1.9`
 - Requirements: **Java 25**, **Gradle 9.7.1** (the included wrapper).
 - License: [MIT](LICENSE).
 
@@ -16,11 +16,11 @@ The published plugin ID replaces the unpublished, repository-local
 `it.unimib.datai.nanofaas.control-plane-modules` ID.
 Version `0.1.0` was submitted under `io.github.nanofaas.control-plane-modules`;
 from `0.1.1`, use `io.github.nanofaas.build`. The Maven implementation coordinates
-remain unchanged. The new ID requires its own Portal approval.
+remain unchanged.
 
 ## Apply the plugin
 
-Apply version `0.1.8` from the Gradle Plugin Portal in
+Apply version `0.1.9` from the Gradle Plugin Portal in
 **`settings.gradle`**, before the project includes:
 
 ```groovy
@@ -32,23 +32,20 @@ pluginManagement {
 }
 
 plugins {
-    id 'io.github.nanofaas.build' version '0.1.8'
+    id 'io.github.nanofaas.build' version '0.1.9'
 }
 ```
 
-This plugin follows the NanoFaaS repository layout; it does not turn an arbitrary
-Java project into a FaaS platform. NanoFaaS pins the plugin version through
-`nanofaasGradlePluginVersion` in its `gradle.properties`.
-The first Portal release is a prerequisite for builds that use the published ID.
-For development or before that release, use the local checkout instructions below.
+The Java control plane pins the version in `nanofaasGradlePluginVersion`.
+Rust, functions and the platform use `nanofaasPluginVersion`.
+See [local development](#check-the-published-marker-locally) to test a
+plugin build before publishing.
 
-## Multi-repository candidate
+## Multi-repository builds
 
-The published 0.1.8 plugin remains the legacy entry point. To exercise the
-[candidate schema](src/main/resources/recipes/recipe-v3.schema.json), use
-`pluginManagement { includeBuild(providers.gradleProperty('nanofaasPluginDir').get()) }`
-and apply `io.github.nanofaas.build` without a version. Set `nanofaasRole`
-in the consumer's `gradle.properties`.
+Set `nanofaasRole` in the consumer's `gradle.properties` to select the
+tasks for that repository. Version 0.1.9 adds [recipe schema v3](src/main/resources/recipes/recipe-v3.schema.json)
+and supports pinning multiple components in a platform BOM.
 
 | Role | Recipe tasks |
 | --- | --- |
@@ -119,13 +116,14 @@ need a checkout. For a Rust server, substitute `-PnanofaasRustDir` for
 
 For pinned platform builds, `bom.yaml` schema 1 supplies `sources` keyed by
 `java`, `rust`, `functions` and `sdks` with Git URL, full revision and version.
+Set `pluginVersion` in the BOM to the exact version used by the build.
 The Java pin must match `nanofaasCoreVersion` in `gradle.properties`, and the
 Rust pin must match `workspace.package.version` in `Cargo.toml`. Pinned Rust
 builds write Cargo outputs to the platform's `build/recipe-cargo/<revision>`.
 Component-only builds do not need a BOM. `-PnanofaasSdksDir` is supported for
 standalone Java composites whose resolved SDK matches the pin. Local overrides
 block publication. In the Rust checkout, native `kind: nanofaas-rust` recipes
-delegate to xtask even when the candidate is loaded. Cargo remains usable
+delegate to xtask even when the plugin is loaded. Cargo remains usable
 directly.
 
 `validateRecipe` checks the selection without compiling functions.
@@ -140,7 +138,9 @@ Keep `-PrecipeOutput` and `-PrecipeCliOutput` in separate directories. The
 plugin rejects identical or nested paths before clearing either one.
 Only `publishRecipe` pushes. Role-based and v3 builds require a digest from
 the push itself. Missing evidence fails the task with `published-unverified`.
-Multi-platform publication uses the component Buildx workflow.
+Use the component Buildx workflow for multi-platform images.
+[Coordinated multi-platform publication](https://github.com/Nanofaas/nanofaas-gradle-plugin/issues/9)
+is still pending for platform recipes.
 
 ## Tutorial: build a NanoFaaS distribution
 
@@ -161,7 +161,7 @@ Validating a recipe and building a JVM artifact need no Docker daemon or GraalVM
 Create `recipes/tutorial.yaml`:
 
 ```yaml
-# yaml-language-server: $schema=https://raw.githubusercontent.com/Nanofaas/nanofaas-gradle-plugin/v0.1.8/src/main/resources/recipes/recipe-v2.schema.json
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Nanofaas/nanofaas-gradle-plugin/v0.1.9/src/main/resources/recipes/recipe-v2.schema.json
 schemaVersion: 2
 name: tutorial
 controlPlane:
@@ -538,8 +538,8 @@ For a release, set `version` in `gradle.properties`, commit and push the changes
 then push a matching version tag:
 
 ```bash
-git tag v0.1.8
-git push origin v0.1.8
+git tag v0.1.9
+git push origin v0.1.9
 ```
 
 The workflow rejects a tag whose version differs from `gradle.properties`, checks

@@ -13,16 +13,17 @@ import static org.assertj.core.api.Assertions.*;
 class PlatformBomTest {
     @TempDir Path root;
     private static final String SHA = "a".repeat(40);
+    private static final String PLUGIN_VERSION = System.getProperty("nanofaas.test.pluginVersion");
     private static final String BOM = """
             schemaVersion: 1
             version: 0.1.0
-            pluginVersion: 0.1.9-SNAPSHOT
+            pluginVersion: %s
             sources:
               java: {git: 'https://example.org/java', rev: '%s', version: 1.0.0}
             profiles:
               core: {java: recipes/core-java.yaml, rust: recipes/core-rust.yaml}
             images: {}
-            """.formatted(SHA);
+            """.formatted(PLUGIN_VERSION, SHA);
 
     private PlatformBom read(String yaml) throws IOException {
         return PlatformBom.read(Files.writeString(root.resolve("bom.yaml"), yaml));
@@ -36,7 +37,7 @@ class PlatformBomTest {
         for (String value : new String[]{"main", "abc1234", SHA + "0", "z".repeat(40)}) {
             assertThatThrownBy(() -> read(BOM.replace(SHA, value))).isInstanceOf(GradleException.class);
         }
-        assertThatThrownBy(() -> read(BOM.replace("0.1.9-SNAPSHOT", "99.0.0"))).hasMessageContaining("plugin version");
+        assertThatThrownBy(() -> read(BOM.replace("pluginVersion: " + PLUGIN_VERSION, "pluginVersion: 99.0.0"))).hasMessageContaining("plugin version");
         assertThatThrownBy(() -> read(BOM.replace("1.0.0", "latest"))).isInstanceOf(GradleException.class);
         assertThatThrownBy(() -> read(BOM.replace("git:", "path:"))).isInstanceOf(GradleException.class);
         assertThatThrownBy(() -> read(BOM.replace("schemaVersion: 1", "schemaVersion: '1'")))

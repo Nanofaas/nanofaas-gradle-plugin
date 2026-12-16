@@ -59,4 +59,5 @@ gradlePlugin {
 
 tasks.withType(Test).configureEach {
     useJUnitPlatform()
+    systemProperty 'nanofaas.test.pluginVersion', project.version.toString()
 }
