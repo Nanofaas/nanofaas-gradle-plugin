@@ -188,6 +188,7 @@ final class RecipeArtifacts {
                 });
         // Not a doLast of the Sync: with every Java component built in the container, the Sync has no source, is
         // skipped as NO-SOURCE, and would take the control plane's config/recipe.yaml with it.
+        Map<RecipeTasks.Target, Path> nativeContexts = new java.util.LinkedHashMap<>();
         TaskProvider<Task> runtimeFiles = root.getTasks().register("writeRecipeRuntimeFiles", task -> {
             task.setDescription("Writes jvm.options, launch.args and config/recipe.yaml into the staged components.");
             task.dependsOn(stage);
@@ -201,6 +202,14 @@ final class RecipeArtifacts {
                     var entry = selected.get(target.field());
                     if (target.task() != null) {
                         writeRuntimeFiles(output.resolve(target.stagingDir()), target, recipe.data());
+                    } else if (entry != null && target.containerBuilt()) {
+                        Path context = RecipeJavaContainer.prepare(target, entry, task.getTemporaryDir().toPath());
+                        if (platforms == null || target.image() == null) {
+                            RecipeJavaContainer.export(services.getExec(), docker, target, entry, context,
+                                    output.resolve(target.stagingDir()));
+                        } else {
+                            nativeContexts.put(target, context);
+                        }
                     } else if (entry != null && target.stagingDir() != null) {
                         RecipeJavaBuilder.stage(services.getExec(), target, entry.implementation().directory(),
                                 entry.sdkBuildRoot(), entry.sdkDirectory(), entry.sdkSource().get("version").asText(),
@@ -232,7 +241,7 @@ final class RecipeArtifacts {
                 ? Path.of(mavenRepoLocal) : null;
         Map<RecipeTasks.Target, TaskProvider<Exec>> containerBuilds = new java.util.LinkedHashMap<>();
         for (RecipeTasks.Target target : targets) {
-            if (!target.containerBuilt()) {
+            if (!target.containerBuilt() || target.task() == null) {
                 continue;
             }
             String projectPath = target.task().substring(0, target.task().lastIndexOf(':'));
@@ -278,8 +287,11 @@ final class RecipeArtifacts {
                 continue;
             }
             Function<Path, List<String>> command = metadata -> RecipeBuildx.build(docker, builder, platforms,
-                    provenance, target.image(), buildxSource(root, recipe, modules, services, rootDir, output, target,
-                            passThrough, containerdRepository, useLocalContainerdRepository, handler), metadata);
+                    provenance, target.image(), target.containerBuilt() && target.task() == null
+                            ? RecipeJavaContainer.arguments(target, selected.get(target.field()),
+                                    nativeContexts.get(target), RecipeBuildx.NATIVE_TARGET)
+                            : buildxSource(root, recipe, modules, services, rootDir, output, target,
+                                    passThrough, containerdRepository, useLocalContainerdRepository, handler), metadata);
             buildxCommands.put(target.image(), command);
             images.add(root.getTasks().register("recipeImage" + images.size(), Exec.class, exec -> {
                 exec.setDescription("Builds " + target.image() + " for " + String.join(", ", platforms));

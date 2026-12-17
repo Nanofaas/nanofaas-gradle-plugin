@@ -21,9 +21,9 @@ final class RecipeJavaBuilder {
 
     static void validate(RecipeTasks.Target target, Path project) {
         if (target.controlPlane() || !List.of("java", "java-lite").contains(target.sdk())
-                || !List.of("jvm", "native").contains(target.mode()) || target.containerBuilt()) {
+                || !List.of("jvm", "native").contains(target.mode()) || (target.containerBuilt() && !"native".equals(target.mode()))) {
             throw new GradleException(target.field() + ": unsupported standalone Java build ("
-                    + target.sdk() + ", " + target.mode() + ", host builder required)");
+                    + target.sdk() + ", " + target.mode() + ")");
         }
         if (!Files.isRegularFile(project.resolve("gradlew")) || !Files.isExecutable(project.resolve("gradlew"))
                 || !hasGradleFile(project, "settings") || !hasGradleFile(project, "build")) {
@@ -35,9 +35,22 @@ final class RecipeJavaBuilder {
         return Files.isRegularFile(project.resolve(name + ".gradle")) || Files.isRegularFile(project.resolve(name + ".gradle.kts"));
     }
 
+    static List<String> nativeArguments(RecipeTasks.Target target) {
+        List<String> command = new ArrayList<>();
+        var options = target.nativeOptions();
+        if (options != null) {
+            command.add("-PnativeOptimization=" + options.optimization());
+            command.add("-PnativeGc=" + options.gc());
+            if (!options.monitoring().isEmpty()) command.add("-PnativeMonitoring=" + String.join(",", options.monitoring()));
+            if (options.maxHeap() != null) command.add("-PnativeMaxHeap=" + options.maxHeap());
+        }
+        return command;
+    }
+
     static void stage(ExecOperations exec, RecipeTasks.Target target, Path project, Path sdkBuildRoot,
                       Path sdkDirectory, String sdkVersion, Path output, Path scratch) {
         validate(target, project);
+        if (target.containerBuilt()) throw new GradleException("Container builds cannot use the host producer");
         try (var verification = NativeSdkEvidence.gradleVerification(sdkBuildRoot, sdkDirectory, target.sdk(), sdkVersion)) {
             prepareOutput(output);
             Path root = project.toRealPath();
@@ -50,13 +63,7 @@ final class RecipeJavaBuilder {
             List<String> command = new ArrayList<>(List.of(root.resolve("gradlew").toString(), "--no-configuration-cache",
                     "--console=plain", "--init-script", verification.init().toString(), "--init-script", init.toString(),
                     "-PnanofaasRecipeBuildMode=" + target.mode()));
-            var options = target.nativeOptions();
-            if (options != null) {
-                command.add("-PnativeOptimization=" + options.optimization());
-                command.add("-PnativeGc=" + options.gc());
-                if (!options.monitoring().isEmpty()) command.add("-PnativeMonitoring=" + String.join(",", options.monitoring()));
-                if (options.maxHeap() != null) command.add("-PnativeMaxHeap=" + options.maxHeap());
-            }
+            command.addAll(nativeArguments(target));
             command.add(NativeSdkEvidence.VERIFY_TASK);
             command.add(":nanofaasLocateJavaArtifact");
             int status = exec.exec(spec -> {
