@@ -7,7 +7,7 @@ conflicts, composes OpenAPI documents, and validates and assembles YAML recipes.
 - Repository: `Nanofaas/nanofaas-gradle-plugin`
 - Plugin ID: `io.github.nanofaas.build`
 - Implementation artifact: `io.github.nanofaas:nanofaas-gradle-plugin`
-- Release: `0.1.9`
+- Release: `0.1.10`
 - Requirements: **Java 25**, **Gradle 9.7.1** (the included wrapper).
 - License: [MIT](LICENSE).
 
@@ -20,7 +20,7 @@ remain unchanged.
 
 ## Apply the plugin
 
-Apply version `0.1.9` from the Gradle Plugin Portal in
+Apply version `0.1.10` from the Gradle Plugin Portal in
 **`settings.gradle`**, before the project includes:
 
 ```groovy
@@ -32,7 +32,7 @@ pluginManagement {
 }
 
 plugins {
-    id 'io.github.nanofaas.build' version '0.1.9'
+    id 'io.github.nanofaas.build' version '0.1.10'
 }
 ```
 
@@ -145,9 +145,9 @@ is still pending for platform recipes.
 
 ### Build a standalone native function in Docker
 
-Use the development plugin for this example. Release 0.1.9 supports only
-the host builder for standalone native Java projects. Save the following
-as `native-check.yaml` in the functions catalog.
+The container builder for standalone Java functions and services is available
+from version 0.1.10. Save the following as `native-check.yaml` in a functions
+catalog using this version of the plugin.
 
 ```yaml
 schemaVersion: 3
@@ -164,8 +164,7 @@ functions:
 ```
 
 ```sh
-./gradlew validateRecipe assembleRecipe -Precipe=native-check.yaml \
-  -PnanofaasPluginDir=/work/nanofaas-gradle-plugin
+./gradlew validateRecipe assembleRecipe -Precipe=native-check.yaml
 ```
 
 Java, Java Lite and Java services such as `warm-echo` use the component's
@@ -201,7 +200,7 @@ Validating a recipe and building a JVM artifact need no Docker daemon or GraalVM
 Create `recipes/tutorial.yaml`:
 
 ```yaml
-# yaml-language-server: $schema=https://raw.githubusercontent.com/Nanofaas/nanofaas-gradle-plugin/v0.1.9/src/main/resources/recipes/recipe-v2.schema.json
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Nanofaas/nanofaas-gradle-plugin/v0.1.10/src/main/resources/recipes/recipe-v2.schema.json
 schemaVersion: 2
 name: tutorial
 controlPlane:
@@ -579,8 +578,8 @@ For a release, set `version` in `gradle.properties`, commit and push the changes
 then push a matching version tag:
 
 ```bash
-git tag v0.1.9
-git push origin v0.1.9
+git tag v0.1.10
+git push origin v0.1.10
 ```
 
 The workflow rejects a tag whose version differs from `gradle.properties`, checks
