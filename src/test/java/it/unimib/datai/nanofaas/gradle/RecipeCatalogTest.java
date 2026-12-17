@@ -146,7 +146,7 @@ class RecipeCatalogTest {
                 .isInstanceOf(org.gradle.api.GradleException.class);
     }
 
-    @Test void verifiesRealGradleCompositeWithoutCompiling() throws Exception {
+    private Path javaLiteComposite() throws Exception {
         Path java = family.resolve("java-lite");
         write(java,"settings.gradle","rootProject.name = 'echo'\nincludeBuild(System.getenv('NANOFAAS_SDK'))\n");
         write(java,"build.gradle","""
@@ -161,7 +161,48 @@ class RecipeCatalogTest {
         assertThat(java.resolve("gradlew").toFile().setExecutable(true)).isTrue();
         write(sdk,"settings.gradle","rootProject.name = 'sdk-build'\ninclude(':sdk-java-lite')\nproject(':sdk-java-lite').projectDir = file('sdks/java-lite')\n");
         write(sdk,"sdks/java-lite/build.gradle","plugins { id 'java-library' }\ngroup = 'io.github.nanofaas'\nversion = '1.2.3'\n");
+        write(sdk, ".gitignore", ".gradle/\nbuild/\n");
         select("java-lite","java-lite","");
+        return java;
+    }
+
+    @Test void routesStandaloneNativeImagesThroughBuildxWithThePinnedSdk() throws Exception {
+        javaLiteComposite();
+        write(catalog, "settings.gradle", "plugins { id 'io.github.nanofaas.build' }\n");
+        write(catalog, "docker", """
+                #!/bin/sh
+                case "$1 $2" in
+                  'buildx inspect') echo 'Platforms: linux/amd64, linux/arm64' ;;
+                  'buildx build') echo "$*" >> calls ;;
+                  *) exit 99 ;;
+                esac
+                """);
+        Path docker = catalog.resolve("docker");
+        assertThat(docker.toFile().setExecutable(true)).isTrue();
+        component.set("sdkSource", sdkPin.deepCopy().put("id", "java-lite"));
+        component.putObject("build").put("mode", "native").put("builder", "container");
+        component.putObject("container").put("image", "echo");
+        write(catalog, "recipe.yaml", """
+                schemaVersion: 3
+                name: demo
+                registry: {repository: example.org, tag: v1, platforms: [linux/amd64, linux/arm64]}
+                functions: [%s]
+                """.formatted(component));
+        org.gradle.testkit.runner.GradleRunner.create().withProjectDir(catalog.toFile()).withPluginClasspath()
+                .withArguments("assembleRecipe", "-PnanofaasRole=functions", "-Precipe=recipe.yaml",
+                        "-PrecipeDocker=" + docker).build();
+        assertThat(Files.readAllLines(catalog.resolve("calls"))).singleElement().asString()
+                .contains("--platform linux/amd64,linux/arm64", "--target recipe-native", "SDK_REVISION=" + rev,
+                        "SDK_ROOT=/sdk", "SDK_PROJECT=sdks/java-lite").doesNotContain("--push");
+        var result = JSON.readTree(catalog.resolve("build/recipes/demo/distribution.json").toFile()).at("/components/0");
+        assertThat(result.path("artifact").isNull()).isTrue();
+        assertThat(result.at("/native/builder").asText()).isEqualTo("container");
+        assertThat(result.at("/sdkSource/revision").asText()).isEqualTo(rev);
+        assertThat(result.at("/image/platforms").size()).isEqualTo(2);
+    }
+
+    @Test void verifiesRealGradleCompositeWithoutCompiling() throws Exception {
+        Path java = javaLiteComposite();
         assertThat(resolve(null).implementation().directory()).isEqualTo(java.toRealPath());
         var local = RecipeCatalog.resolve(catalog,component,recipe,"function",null,sdk);
         assertThat(local.sdkBuildRoot()).isEqualTo(sdk.toRealPath());

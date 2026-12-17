@@ -81,6 +81,20 @@ class RecipeJavaBuilderTest {
                 "functions/" + sdk + "/demo/", null, List.of("-Xmx32m"), null, nativeOptions);
     }
 
+    private RecipeTasks.Target container(String sdk) {
+        var options = new RecipeBuildProperties.NativeOptions("3", "G1", List.of("jfr"), "container", "oracle", "64m");
+        return new RecipeTasks.Target("functions[0]", "function", "demo", sdk, "native", null, null, null,
+                "functions/" + sdk + "/demo/", null, null, null, options);
+    }
+
+    @Test
+    void acceptsNativeContainersWithoutInvokingTheHostProducer() {
+        for (String id : List.of("java", "java-lite")) {
+            RecipeJavaBuilder.validate(container(id), project);
+        }
+        assertThat(project.resolve("build/native")).doesNotExist();
+    }
+
     @Test
     void stagesTheDeclaredJarAndLeavesTheLockfileIntact() throws IOException {
         var target = target("java", "jvm");

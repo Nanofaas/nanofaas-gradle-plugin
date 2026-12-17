@@ -87,8 +87,9 @@ A conflicting dependency fails validation. The recipe never updates a lock.
 - Python and Rust use the manifest and Git pin in `uv.lock` or `Cargo.lock`.
 - Java, Java Lite, JavaScript, Go and Bash declare `sdkSource` in the
   implementation's `deploy.yaml`. Java uses its own wrapper and a verified
-  Gradle composite selected by `NANOFAAS_SDK`. Standalone native compilation
-  uses the host builder. Go verifies the module, tag and checksum.
+  Gradle composite selected by `NANOFAAS_SDK`. Standalone native builds accept
+  either `builder: host` or `builder: container`. Go verifies the module, tag
+  and checksum.
   JavaScript checks the prepared npm archive against `npmIntegrity` or
   reproduces the package from the pinned SDK. Bash verifies the watchdog
   image digest or compares staged source files and the builder instructions.
@@ -141,6 +142,45 @@ the push itself. Missing evidence fails the task with `published-unverified`.
 Use the component Buildx workflow for multi-platform images.
 [Coordinated multi-platform publication](https://github.com/Nanofaas/nanofaas-gradle-plugin/issues/9)
 is still pending for platform recipes.
+
+### Build a standalone native function in Docker
+
+Use the development plugin for this example. Release 0.1.9 supports only
+the host builder for standalone native Java projects. Save the following
+as `native-check.yaml` in the functions catalog.
+
+```yaml
+schemaVersion: 3
+name: native-check
+registry: {repository: "127.0.0.1:5000/nanofaas", tag: local}
+functions:
+  - name: json-transform
+    sdk: java-lite
+    build:
+      mode: native
+      builder: container
+      native: {gc: serial, optimization: "3"}
+    container: {image: java-lite-json-transform}
+```
+
+```sh
+./gradlew validateRecipe assembleRecipe -Precipe=native-check.yaml \
+  -PnanofaasPluginDir=/work/nanofaas-gradle-plugin
+```
+
+Java, Java Lite and Java services such as `warm-echo` use the component's
+Gradle wrapper in a Linux BuildKit stage. The SDK checkout must be clean and
+match the pinned commit. The builder receives that commit, the component's
+wrapper, Gradle build files, `deploy.yaml`, `buildSrc` and `src`. Keep secrets
+out of these inputs. Symbolic links in the selected inputs fail the build.
+The builder verifies the SDK composite again and runs `nativeCompile`.
+Serial GC uses GraalVM Community. Selecting G1 opts into Oracle GraalVM.
+
+With no `registry.platforms`, the build exports `application` and any sibling
+shared libraries to the distribution before packaging the image. With
+explicit platforms and an image, Buildx compiles inside each target platform
+and the report records an image-only component. Use a builder that supports
+the requested Linux architectures. There is no fallback to host compilation.
 
 ## Tutorial: build a NanoFaaS distribution
 
@@ -474,10 +514,11 @@ This repository owns the Java plugin, its tests and the
 Schemas define allowed YAML fields and types. They are packaged in the plugin JAR
 and loaded locally; validation never downloads a schema. Version 1 remains supported.
 
-**Dockerfiles remain in NanoFaaS.** The plugin reads `deploy/recipes/Dockerfile.jvm`
-and `deploy/recipes/Dockerfile.native` from the consuming checkout. The shared
-native builder remains `tools/native-java/Dockerfile`, with its companion scripts
-and empty Maven context. These files express NanoFaaS packaging and runtime policy.
+The plugin reads `deploy/recipes/Dockerfile.jvm` and
+`deploy/recipes/Dockerfile.native` from the consuming checkout for staged images.
+Monorepo targets use `tools/native-java/Dockerfile` and its companion scripts.
+Standalone Java targets use the [native builder](src/main/resources/recipes/native)
+packaged in the plugin, so the functions catalog can build without a server checkout.
 Tests of NanoFaaS's real module descriptors and warm-echo build scripts also remain
 in NanoFaaS, under `tools/build-tests`.
 

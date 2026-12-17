@@ -97,7 +97,7 @@ final class RecipeContainerBuild {
     }
 
     /** docker reads --output as one CSV record: a field holding a comma or a quote is quoted, its quotes doubled. */
-    private static String csvField(String field) {
+    static String csvField(String field) {
         return field.contains(",") || field.contains("\"") ? "\"" + field.replace("\"", "\"\"") + "\"" : field;
     }
 

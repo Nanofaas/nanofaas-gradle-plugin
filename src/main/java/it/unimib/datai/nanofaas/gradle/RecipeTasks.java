@@ -325,6 +325,7 @@ final class RecipeTasks {
                     RecipeBuildProperties.effectiveNative(component)));
             if (standalone && java) {
                 RecipeJavaBuilder.validate(resolved.getLast(), implementation.directory());
+                if (resolved.getLast().containerBuilt()) RecipeJavaContainer.validateSdk(selected.get(field));
             }
         }
     }
@@ -416,6 +417,9 @@ final class RecipeTasks {
             String handler = String.join(" ", RecipeArtifacts.handlerArguments(selected.get(target.field())));
             String build = target.rustControlPlane()
                     ? "cargo xtask build (" + recipe.data().at("/controlPlane/build/profile").asText("release") + ")"
+                    : target.containerBuilt() && target.task() == null
+                    ? "standalone native container (" + target.nativeOptions().distribution() + ", "
+                            + (platforms == null || target.image() == null ? RecipeContainerBuild.TARGET : RecipeBuildx.NATIVE_TARGET) + ")"
                     : platforms != null && target.containerBuilt() && target.image() != null
                     ? "docker buildx build -f " + RecipeContainerBuild.DOCKERFILE + " --target " + RecipeBuildx.NATIVE_TARGET
                             + " (container builder, " + target.nativeOptions().distribution() + ")"

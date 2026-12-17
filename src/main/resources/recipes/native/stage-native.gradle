@@ -1,0 +1,21 @@
+// The component owns the executable name and may also produce shared libraries.
+gradle.projectsEvaluated {
+    if (gradle.parent != null) return
+    def project = gradle.rootProject
+    def producer = project.tasks.named('nativeCompile')
+    project.tasks.register('nanofaasExportNative') {
+        dependsOn(producer, 'nanofaasVerifySdkSelection')
+        doLast {
+            def artifact = producer.get().outputFile.get().asFile
+            if (!artifact.canonicalFile.toPath().startsWith(project.projectDir.canonicalFile.toPath()) ||
+                    !artifact.isFile() || !artifact.canExecute() || !artifact.length()) {
+                throw new GradleException("Invalid standalone executable: ${artifact}")
+            }
+            project.copy {
+                from(artifact) { rename { 'application' } }
+                from(artifact.parentFile) { include '*.so' }
+                into('/export')
+            }
+        }
+    }
+}
