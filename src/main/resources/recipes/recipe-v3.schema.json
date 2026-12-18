@@ -63,6 +63,7 @@
       "properties": {
         "name": {"$ref": "recipe-v2.schema.json#/$defs/slug"},
         "sdk": {"type": "string"},
+        "sdkEntry": {"$ref": "recipe-v2.schema.json#/$defs/slug"},
         "source": {"$ref": "#/$defs/origin", "unevaluatedProperties": false},
         "sdkSource": {
           "$ref": "#/$defs/origin",
@@ -74,7 +75,13 @@
         "jvm": {"$ref": "recipe-v2.schema.json#/$defs/jvm"},
         "container": {"$ref": "recipe-v2.schema.json#/$defs/container"}
       },
-      "$ref": "recipe-v2.schema.json#/$defs/nativeHasNoJvm",
+      "allOf": [
+        {"$ref": "recipe-v2.schema.json#/$defs/nativeHasNoJvm"},
+        {
+          "if": {"required": ["sdkEntry"]},
+          "then": {"properties": {"sdk": {"const": "dockerfile"}, "source": false, "sdkSource": false}}
+        }
+      ],
       "if": {"properties": {"sdk": {"enum": ["java", "java-lite"]}}},
       "then": {"required": ["build"]},
       "else": {"required": ["container"], "properties": {"build": false, "jvm": false}}

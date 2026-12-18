@@ -41,6 +41,18 @@ final class RecipeCatalog {
                             Path sdkOverride, Path functionsOverride) {
         String name = required(component,"name"), sdk = required(component,"sdk");
         try {
+            if (component.has("sdkEntry")) {
+                if (!kind.equals("service") || !sdk.equals("dockerfile") || component.has("source")
+                        || component.has("sdkSource") || sdkOverride != null) {
+                    throw new GradleException("sdkEntry requires a BOM-backed Dockerfile service");
+                }
+                JsonNode pin = pin(bomSources,"sdks");
+                if (pin == null) throw new GradleException("Missing BOM pin for sdks");
+                Entry service = entry(checkout(root, pin, recipe), required(component, "sdkEntry"), "sdk");
+                assertVersion(pin, service.version());
+                return new Resolved(implementation(name, sdk, service.directory()), null, null,
+                        metadata(service, service.directory(), pin), null, null);
+            }
             boolean localCatalog = functionsOverride != null && !component.has("source");
             if (localCatalog) equal("functions checkout", real(root).toString(), real(functionsOverride).toString());
             JsonNode functions = localCatalog ? null : pin(bomSources,"functions");

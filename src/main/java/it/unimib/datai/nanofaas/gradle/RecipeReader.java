@@ -55,6 +55,17 @@ public final class RecipeReader {
     public record Document(Path source, JsonNode data, String sourceSha256, String effectiveTag, int declaredVersion) {
     }
 
+    static Document withRepository(Document recipe, String repository) {
+        if (repository == null) return recipe;
+        if (!recipe.data().has("registry")) throw failure(recipe.source(), "-PrecipeRegistry requires a registry");
+        ObjectNode data = recipe.data().deepCopy();
+        ((ObjectNode) data.get("registry")).put("repository", repository);
+        if (!SCHEMAS.get(data.path("schemaVersion").intValue()).validate(data).isEmpty()) {
+            throw failure(recipe.source(), "Invalid -PrecipeRegistry");
+        }
+        return new Document(recipe.source(), data, recipe.sourceSha256(), recipe.effectiveTag(), recipe.declaredVersion());
+    }
+
     /** @param tagOverride value of {@code -PrecipeTag}, or null when absent */
     public Document read(Path file, String tagOverride) {
         return read(file, tagOverride, false);
