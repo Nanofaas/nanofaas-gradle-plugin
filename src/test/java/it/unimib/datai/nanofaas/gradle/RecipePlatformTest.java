@@ -38,6 +38,7 @@ class RecipePlatformTest {
                     import hashlib, json, pathlib, sys
                     from pathlib import Path
                     props = dict(s[2:].split('=',1) for s in sys.argv[1:] if s.startswith('-P'))
+                    Path('arguments').write_text('\\n'.join(sys.argv[1:]))
                     action = sys.argv[1]
                     data = Path(props['recipe']).read_bytes()
                     spec = json.loads(data)
@@ -91,6 +92,27 @@ class RecipePlatformTest {
     private GradleRunner run(String action) {
         return GradleRunner.create().withProjectDir(root.toFile()).withPluginClasspath().withArguments(action,
                 "-Precipe=recipe.yaml", "-PnanofaasJavaDir=java", "-PnanofaasFunctionsDir=functions");
+    }
+
+    @Test
+    void delegatesOnlyTheSelectedJavaContainerdRepository() throws IOException {
+        Files.writeString(root.resolve("recipe.yaml"), MIXED.replace("modules: []",
+                "modules: [containerd-deployment-provider]"));
+        Path repository = Files.createDirectory(root.resolve("staged m2"));
+        var runner = run("validateRecipe");
+        var arguments = new java.util.ArrayList<>(runner.getArguments());
+        arguments.addAll(java.util.List.of("-PcontainerdMavenLocal=true", "-Dmaven.repo.local=staged m2",
+                "-Dunrelated=secret"));
+        runner.withArguments(arguments).build();
+        assertThat(Files.readAllLines(root.resolve("java/arguments")))
+                .contains("-PcontainerdMavenLocal=true", "-Dmaven.repo.local=" + repository.toRealPath())
+                .doesNotContain("-Dunrelated=secret");
+        assertThat(Files.readString(root.resolve("functions/arguments")))
+                .doesNotContain("containerdMavenLocal", "maven.repo.local", "unrelated");
+        Files.writeString(root.resolve("recipe.yaml"), MIXED);
+        runner.build();
+        assertThat(Files.readString(root.resolve("java/arguments")))
+                .doesNotContain("containerdMavenLocal", "maven.repo.local");
     }
 
     private GradleRunner release(String action, String registry, String arch) {
