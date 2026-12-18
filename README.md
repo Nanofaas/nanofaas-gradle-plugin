@@ -127,6 +127,12 @@ block publication. In the Rust checkout, native `kind: nanofaas-rust` recipes
 delegate to xtask even when the plugin is loaded. Cargo remains usable
 directly.
 
+For a Java server with the built-in `containerd-deployment-provider`, pass
+`-PcontainerdMavenLocal=true -Dmaven.repo.local=/absolute/path/to/staged-m2`
+to the platform. The Java build receives these options for validation and
+assembly. Relative repository paths resolve from the platform root. Functions,
+Rust, CLI-only builds and other provider selections receive neither option.
+
 `validateRecipe` checks the selection without compiling functions.
 `assembleRecipe` never pushes. The platform checks the projected recipe
 hash, requested components and staged file checksums before writing

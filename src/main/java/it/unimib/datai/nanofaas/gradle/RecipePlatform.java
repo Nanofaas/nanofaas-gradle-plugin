@@ -243,11 +243,26 @@ final class RecipePlatform {
         if (!part.local()) PlatformBom.verifyCheckout(part.role(), part.checkout(), sources.get(part.role()));
     }
 
+    private void addContainerdRepository(List<String> args) {
+        if (!project.getProviders().gradleProperty("containerdMavenLocal").map(Boolean::parseBoolean).getOrElse(false)) {
+            return;
+        }
+        for (JsonNode module : recipe.data().at("/controlPlane/modules")) {
+            if (RecipeContainerBuild.CONTAINERD_MODULE.equals(module.asText())) {
+                args.add("-PcontainerdMavenLocal=true");
+                String repository = project.getProviders().systemProperty("maven.repo.local").getOrNull();
+                if (repository != null) args.add("-Dmaven.repo.local=" + root.resolve(repository).normalize());
+                return;
+            }
+        }
+    }
+
     private void delegate(Part part, String task) throws IOException {
         verifyInputs(part);
         List<String> args = new ArrayList<>(List.of(part.checkout().resolve("gradlew").toString(), task,
                 "-PnanofaasRole=" + part.role(), "-Precipe=" + part.input(),
                 (cliOnly ? "-PrecipeCliOutput=" : "-PrecipeOutput=") + part.output()));
+        if (part.role().equals("java") && !cliOnly) addContainerdRepository(args);
         if (part.role().equals("java") && project.hasProperty("nanofaasPluginDir")) {
             // The existing Java settings file still uses the original includeBuild property.
             args.add("-PnanofaasGradlePluginDir=" + root.resolve(project.property("nanofaasPluginDir").toString()).normalize());
