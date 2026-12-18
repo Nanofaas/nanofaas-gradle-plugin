@@ -43,6 +43,8 @@ class RecipePlatformTest {
                     spec = json.loads(data)
                     assert ('controlPlane' in spec) == (Path.cwd().name == 'java')
                     assert ('functions' in spec) == (Path.cwd().name == 'functions')
+                    if 'registry' in spec:
+                        Path(action + '.json').write_bytes(data)
                     if action == 'validateRecipe': sys.exit(0)
                     assert action in ('assembleRecipe','assembleRecipeCli')
                     Path('called').touch()
@@ -50,7 +52,7 @@ class RecipePlatformTest {
                     out.mkdir(parents=True, exist_ok=True)
                     source = dict(origin='local', local=True, revision='1'*40, dirty=False)
                     report = dict(schemaVersion=2, recipe=dict(name='mixed',sha256=hashlib.sha256(data).hexdigest()),
-                                  tag='local',source=source,modules=[],components=[])
+                                  tag=props.get('recipeTag',spec.get('registry',{}).get('tag','local')),source=source,modules=[],components=[])
                     for module in spec.get('controlPlane', {}).get('modules', []):
                         origin = str((Path(props['recipe']).parent/module['path']).resolve())
                         report['modules'].append(module['id']+'@'+origin)
@@ -73,8 +75,11 @@ class RecipePlatformTest {
                         record('cli','nanofaas-cli','java','jvm','cli/server.zip')
                     for key in ('functions','services'):
                         for item in spec.get(key,[]):
-                            ref = 'nanofaas/mixed/' + item['container']['image'] + ':local'
+                            repo = spec.get('registry', {}).get('repository','nanofaas/mixed')
+                            ref = repo + '/' + item['container']['image'] + ':' + report['tag']
                             record(key[:-1],item['name'],item['sdk'],'container',image=dict(reference=ref,status='built',id='sha256:'+'4'*64))
+                            if 'sdkEntry' in item:
+                                report['components'][-1]['source'] = json.loads(Path('sdk.json').read_text())
                     if Path('extra-module').exists(): report['modules'].append('unexpected')
                     if Path('omit').exists(): report['components'].pop()
                     (out/'distribution.json').write_text(json.dumps(report))
@@ -86,6 +91,100 @@ class RecipePlatformTest {
     private GradleRunner run(String action) {
         return GradleRunner.create().withProjectDir(root.toFile()).withPluginClasspath().withArguments(action,
                 "-Precipe=recipe.yaml", "-PnanofaasJavaDir=java", "-PnanofaasFunctionsDir=functions");
+    }
+
+    private GradleRunner release(String action, String registry, String arch) {
+        return GradleRunner.create().withProjectDir(root.toFile()).withPluginClasspath().withArguments(action,
+                "-Precipe=recipe.yaml", "-PnanofaasJavaDir=java", "-PnanofaasFunctionsDir=functions",
+                "-PrecipeRegistry=" + registry, "-PrecipeArchitecture=" + arch, "-PrecipeTag=published",
+                "-PrecipeDocker=" + root.resolve("docker"));
+    }
+
+    @Test
+    void sdkServiceRequiresTheSelectedDirectoryAtThePinnedCommit() throws Exception {
+        Path sdk = Files.createDirectory(root.resolve("sdk"));
+        RecipeCatalogTest.write(sdk, "catalog.yaml",
+                "schemaVersion: 1\nversion: 1.0.0\nentries: {bash: {path: runtimes/watchdog}}\n");
+        RecipeCatalogTest.write(sdk, "runtimes/watchdog/sdk.yaml", "schemaVersion: 1\nid: bash\n");
+        RecipeCatalogTest.write(sdk, "runtimes/watchdog/Dockerfile", "FROM scratch\n");
+        RecipeCatalogTest.run(sdk, "init", "-q");
+        RecipeCatalogTest.run(sdk, "add", ".");
+        RecipeCatalogTest.run(sdk, "-c", "user.name=Tests", "-c", "user.email=t@example.org", "commit", "-qm", "SDK");
+        String git = sdk.toUri().toString().replaceAll("/$", "");
+        String rev = RecipeCatalogTest.run(sdk, "rev-parse", "HEAD");
+        Files.writeString(root.resolve("bom.yaml"), """
+                schemaVersion: 1
+                version: 0.1.0
+                pluginVersion: %s
+                sources:
+                  sdks: {git: '%s', rev: '%s', version: 1.0.0}
+                profiles: {}
+                images: {}
+                """.formatted(System.getProperty("nanofaas.test.pluginVersion"), git, rev));
+        Files.writeString(root.resolve("recipe.yaml"), """
+                schemaVersion: 3
+                name: mixed
+                functions: []
+                services: [{name: worker, sdk: dockerfile, sdkEntry: bash, container: {image: worker}}]
+                """);
+        var source = new ObjectMapper().createObjectNode().put("origin", git).put("revision", rev)
+                .put("version", "1.0.0").put("dirty", false).put("local", true);
+        Path evidence = root.resolve("functions/sdk.json");
+        Files.writeString(evidence, source.put("subdir", "sdks/python").toString());
+        assertThat(run("assembleRecipe").buildAndFail().getOutput()).contains("SDK service directory");
+        Files.writeString(evidence, source.put("subdir", "runtimes/watchdog").toString());
+        run("assembleRecipe").build();
+    }
+
+    @Test
+    void releaseParametersPreserveInputAndVerifyTheLocalImages() throws IOException {
+        Path recipe = root.resolve("recipe.yaml");
+        Files.writeString(recipe, MIXED + "registry: {repository: original, tag: initial}\n");
+        String hash = RecipeRust.sha256(recipe);
+        String arch = RecipeBuildx.hostPlatform(System.getProperty("os.arch")).split("/")[1];
+        Path docker = root.resolve("docker");
+        Files.writeString(docker, "#!/bin/sh\necho 'linux|" + arch + "|sha256:" + "4".repeat(64) + "'\n");
+        assertThat(docker.toFile().setExecutable(true)).isTrue();
+        release("validateRecipe", "registry.test/team", arch).build();
+        release("assembleRecipe", "registry.test/team", arch).build();
+        var input = root.resolve("functions/validateRecipe.json");
+        assertThat(Files.readString(input)).isEqualTo(Files.readString(root.resolve("functions/assembleRecipe.json")));
+        assertThat(new ObjectMapper().readTree(input.toFile()).at("/registry/repository").asText()).isEqualTo("registry.test/team");
+        Path qualified = root.resolve("build/recipes-by-architecture/" + arch + "/mixed/distribution.json");
+        run("assembleRecipe").build();
+        var report = new ObjectMapper().readTree(qualified.toFile());
+        assertThat(report.at("/recipe/sha256").asText()).isEqualTo(hash);
+        assertThat(RecipeRust.sha256(recipe)).isEqualTo(hash);
+        assertThat(report.path("architecture").asText()).isEqualTo(arch);
+        assertThat(report.at("/components/2/image/reference").asText()).isEqualTo("registry.test/team/python:published");
+        release("assembleRecipe", "registry.test/team", arch).build();
+        assertThat(root.resolve("build/recipes/mixed/distribution.json")).isRegularFile();
+        Files.writeString(docker, "#!/bin/sh\necho 'linux|" + arch + "|sha256:" + "5".repeat(64) + "'\n");
+        assertThat(release("assembleRecipe", "registry.test/team", arch).buildAndFail().getOutput())
+                .contains("image identity");
+    }
+
+    @Test
+    void unchangedPlatformRecipeKeepsItsReportShape() throws IOException {
+        Files.writeString(root.resolve("recipe.yaml"), MIXED + "registry: {repository: original, tag: local}\n");
+        run("assembleRecipe").build();
+        var report = new ObjectMapper().readTree(root.resolve("build/recipes/mixed/distribution.json").toFile());
+        assertThat(report.has("registry")).isFalse();
+        assertThat(report.has("architecture")).isFalse();
+        assertThat(report.at("/components/2/image/reference").asText()).isEqualTo("original/python:local");
+    }
+
+    @Test
+    void rejectsInvalidOverridesBeforeDelegation() throws IOException {
+        Files.writeString(root.resolve("recipe.yaml"), MIXED
+                + "registry: {repository: original, tag: initial, platforms: [linux/arm64]}\n");
+        assertThat(release("validateRecipe", "example.org", "amd64").buildAndFail().getOutput())
+                .contains("registry.platforms");
+        assertThat(release("validateRecipe", "https://example.org", "arm64").buildAndFail().getOutput())
+                .contains("recipeRegistry");
+        assertThat(release("validateRecipe", "example.org", "../amd64").buildAndFail().getOutput())
+                .contains("recipeArchitecture");
+        assertThat(root.resolve("functions/validateRecipe.json")).doesNotExist();
     }
 
     @Test

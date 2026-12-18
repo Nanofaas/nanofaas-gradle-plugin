@@ -7,12 +7,16 @@ import org.gradle.api.GradleException;
 import org.gradle.api.Project;
 import org.gradle.process.ExecOperations;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
 
@@ -26,6 +30,8 @@ final class RecipePlatform {
     private final JsonNode sources;
     private final String bomHash;
     private final boolean cliOnly;
+    private final String architecture;
+    private final Map<String, String> sdkServiceDirectories = new HashMap<>();
     private final List<Part> parts = new ArrayList<>();
     private final Set<String> images = new HashSet<>();
 
@@ -35,7 +41,17 @@ final class RecipePlatform {
 
     RecipePlatform(Project project, RecipeReader.Document recipe, boolean cliOnly) {
         this.project = project;
-        this.recipe = recipe;
+        this.recipe = RecipeReader.withRepository(recipe, project.getProviders().gradleProperty("recipeRegistry").getOrNull());
+        this.architecture = project.getProviders().gradleProperty("recipeArchitecture").getOrNull();
+        if (architecture != null) {
+            if (!List.of("amd64", "arm64").contains(architecture)) {
+                throw fail("Expected amd64 or arm64 for -PrecipeArchitecture");
+            }
+            List<String> platforms = RecipeBuildx.platforms(recipe.data());
+            if (platforms != null && !platforms.equals(List.of("linux/" + architecture))) {
+                throw fail("Requested architecture conflicts with registry.platforms");
+            }
+        }
         this.root = project.getRootDir().toPath();
         this.exec = project.getObjects().newInstance(RecipeArtifacts.Services.class).getExec();
         this.cliOnly = cliOnly;
@@ -57,6 +73,10 @@ final class RecipePlatform {
         boolean publish = action.equals("publishRecipe");
         boolean validate = action.equals("validateRecipe");
         JsonNode data = recipe.data();
+        if (architecture != null && !validate && !("linux/" + architecture).equals(
+                RecipeBuildx.hostPlatform(System.getProperty("os.arch")))) {
+            throw fail("Use a native worker for -PrecipeArchitecture=" + architecture);
+        }
         try (var staging = new RecipeOutput.Staging(scratch)) {
             Path temp = staging.path;
             if (data.has("controlPlane")) {
@@ -78,12 +98,14 @@ final class RecipePlatform {
                 for (Part part : parts) delegate(part, action);
                 return;
             }
-            String name = data.get("name").asText();
+            // claim() replaces an entire output tree. Never nest one target under another.
+            String suffix = (architecture == null ? "/" : "-by-architecture/" + architecture + "/")
+                    + data.get("name").asText();
             var build = project.getLayout().getBuildDirectory();
             Path full = RecipeOutput.resolve(root, project.findProperty("recipeOutput"),
-                    build.dir("recipes/" + name).get().getAsFile().toPath());
+                    build.dir("recipes" + suffix).get().getAsFile().toPath());
             Path cli = RecipeOutput.resolve(root, project.findProperty("recipeCliOutput"),
-                    build.dir("recipe-cli/" + name).get().getAsFile().toPath());
+                    build.dir("recipe-cli" + suffix).get().getAsFile().toPath());
             if (data.has("controlPlane")) RecipeOutput.requireSeparate(recipe.source(), root, full, cli);
             Path output = cliOnly ? cli : full;
             for (Part part : parts) RecipeOutput.requireOwned(recipe.source(), output, part.checkout());
@@ -104,6 +126,13 @@ final class RecipePlatform {
                 }
             }
             for (Part part : parts) verifyInputs(part);
+            if (architecture != null) {
+                combined.put("architecture", architecture);
+                verifyImages(combined);
+            }
+            if (data.has("registry") && (architecture != null || project.hasProperty("recipeRegistry"))) {
+                combined.put("registry", data.at("/registry/repository").asText());
+            }
             Path report = output.resolve(RecipeArtifacts.REPORT);
             RecipeArtifacts.writeReport(report, combined);
             if (publish) {
@@ -111,6 +140,24 @@ final class RecipePlatform {
             }
         } catch (IOException e) {
             throw new GradleException("Cannot verify platform assembly", e);
+        }
+    }
+
+    private void verifyImages(JsonNode report) {
+        String docker = project.getProviders().gradleProperty("recipeDocker").getOrElse("docker");
+        for (JsonNode component : report.path("components")) {
+            JsonNode image = component.path("image");
+            if (!image.isObject()) continue;
+            String ref = image.path("reference").asText();
+            ByteArrayOutputStream output = new ByteArrayOutputStream();
+            exec.exec(spec -> {
+                spec.commandLine(docker, "image", "inspect", "--format", "{{.Os}}|{{.Architecture}}|{{.Id}}", ref);
+                spec.setStandardOutput(output);
+            });
+            String expected = "linux|" + architecture + "|" + image.path("id").asText();
+            if (!expected.equals(output.toString(StandardCharsets.UTF_8).strip())) {
+                throw fail("Unexpected image identity or architecture for " + ref);
+            }
         }
     }
 
@@ -138,6 +185,11 @@ final class RecipePlatform {
             selection.remove(List.of("controlPlane", "cli"));
             for (String key : List.of("functions", "services")) {
                 for (JsonNode item : selection.path(key)) {
+                    if (item.has("sdkEntry")) {
+                        var service = RecipeCatalog.resolve(checkout, item, recipe.source(), "service", sources);
+                        sdkServiceDirectories.put(item.get("name").asText(),
+                                RecipeCatalog.required(service.source(), "subdir"));
+                    }
                     for (String field : List.of("source", "sdkSource")) rebase(item.path(field), temp);
                     expected(wanted, key.equals("functions") ? "function" : "service",
                             item.get("name").asText(), item.get("sdk").asText(), item);
@@ -212,6 +264,7 @@ final class RecipePlatform {
         }
         exec.exec(spec -> {
             spec.setWorkingDir(part.checkout());
+            if (architecture != null) spec.environment("DOCKER_DEFAULT_PLATFORM", "linux/" + architecture);
             if (part.role().equals("rust") && !part.local()) {
                 // Keep generated Cargo files out of the verified source checkout across invocations.
                 String rev = sources.at("/rust/rev").asText();
@@ -252,7 +305,13 @@ final class RecipePlatform {
                 throw fail("Unexpected component for " + want.name() + " (" + want.sdk() + ")");
             }
             if (!node.path("source").isObject() || !node.path("files").isArray()) throw fail("Missing component evidence");
-            if (part.local()) {
+            if (want.kind().equals("service") && want.sdk().equals("dockerfile")
+                    && sdkServiceDirectories.containsKey(want.name())) {
+                if (sources == null || !sources.has("sdks")) throw fail("Missing BOM pin for sdks");
+                checkPin(node.get("source"), sources.get("sdks"));
+                RecipeCatalog.equal("SDK service directory", sdkServiceDirectories.get(want.name()),
+                        node.at("/source/subdir").asText(""));
+            } else if (part.local()) {
                 ((ObjectNode) node.get("source")).put("local", true);
             } else {
                 checkPin(node.get("source"), sources.get(part.role()));

@@ -301,7 +301,7 @@ final class RecipeTasks {
                 selected.put(field, entry);
                 implementation = entry.implementation();
             } else {
-                if (component.has("source") || component.has("sdkSource")) {
+                if (component.has("source") || component.has("sdkSource") || component.has("sdkEntry")) {
                     throw fail("Explicit component sources require the functions or platform role");
                 }
                 implementation = available.get(List.of(name, sdk));

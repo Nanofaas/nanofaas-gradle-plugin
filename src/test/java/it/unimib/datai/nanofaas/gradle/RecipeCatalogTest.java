@@ -60,6 +60,28 @@ class RecipeCatalogTest {
                 """.formatted(origin, rev, revision));
     }
 
+    @Test void dockerfileServiceCanSelectAPinnedSdkEntry() throws Exception {
+        write(sdk, "sdks/python/Dockerfile", "FROM scratch\n");
+        run(sdk, "add", ".");
+        run(sdk, "-c", "user.name=Tests", "-c", "user.email=t@example.org", "commit", "-qm", "image");
+        sdkPin.put("rev", run(sdk, "rev-parse", "HEAD"));
+        write(catalog, "recipe.yaml", """
+                schemaVersion: 3
+                name: demo
+                services:
+                  - {name: worker, sdk: dockerfile, sdkEntry: python, container: {image: worker}}
+                """);
+        var service = new RecipeReader().read(recipe, null).data().at("/services/0");
+        var pins = JSON.createObjectNode();
+        pins.set("sdks", sdkPin);
+        var resolved = RecipeCatalog.resolve(catalog, service, recipe, "service", pins);
+        assertThat(resolved.source().get("revision")).isEqualTo(sdkPin.get("rev"));
+        assertThat(resolved.source().get("subdir").asText()).isEqualTo("sdks/python");
+        assertThat(resolved.implementation().directory().resolve("Dockerfile")).isRegularFile();
+        assertThatThrownBy(() -> RecipeCatalog.resolve(catalog, service, recipe, "service", null))
+                .hasMessageContaining("sdks");
+    }
+
     @Test void resolvesOnlySelectedCatalogEntryAndNativeSdk() throws Exception {
         byte[] before = Files.readAllBytes(runtime.resolve("uv.lock"));
         var resolved = resolve(null);

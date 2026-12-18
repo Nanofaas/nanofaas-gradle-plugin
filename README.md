@@ -137,6 +137,24 @@ use a null artifact and an empty file list. Rust CLI outputs live under
 `cli/` with their own manifest. SDK consumers include `sdkSource`.
 Keep `-PrecipeOutput` and `-PrecipeCliOutput` in separate directories. The
 plugin rejects identical or nested paths before clearing either one.
+
+On the platform, use `-PrecipeRegistry=registry.example/team` to replace
+`registry.repository` and `-PrecipeTag=...` to select the effective tag.
+Use `-PrecipeArchitecture=amd64` or `arm64` to select one native Linux
+image target per worker. Validation can check either target. Assembly
+requires a matching worker and verifies the OS, architecture and image ID
+with Docker before writing the report. With the architecture option,
+default output paths use `build/recipes-by-architecture/<arch>/<name>`
+or `build/recipe-cli-by-architecture/<arch>/<name>`. Explicit
+output paths must be unique for each build. These options preserve the
+original profile hash. They require the candidate plugin after 0.1.10.
+
+A v3 Dockerfile service can select an SDK catalog entry directly. For
+example, `{name: watchdog, sdk: dockerfile, sdkEntry: bash, container: {image: watchdog}}`
+builds the Dockerfile at the pinned Bash SDK entry. Its component source
+is the SDK repository. This selection requires the SDK pin in the BOM and
+excludes explicit `source` and `sdkSource` overrides.
+
 Only `publishRecipe` pushes. Role-based and v3 builds require a digest from
 the push itself. Missing evidence fails the task with `published-unverified`.
 Use the component Buildx workflow for multi-platform images.
