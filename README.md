@@ -7,7 +7,7 @@ conflicts, composes OpenAPI documents, and validates and assembles YAML recipes.
 - Repository: `Nanofaas/nanofaas-gradle-plugin`
 - Plugin ID: `io.github.nanofaas.build`
 - Implementation artifact: `io.github.nanofaas:nanofaas-gradle-plugin`
-- Release: `0.1.10`
+- Release: `0.1.11`
 - Requirements: **Java 25**, **Gradle 9.7.1** (the included wrapper).
 - License: [MIT](LICENSE).
 
@@ -20,7 +20,7 @@ remain unchanged.
 
 ## Apply the plugin
 
-Apply version `0.1.10` from the Gradle Plugin Portal in
+Apply version `0.1.11` from the Gradle Plugin Portal in
 **`settings.gradle`**, before the project includes:
 
 ```groovy
@@ -32,7 +32,7 @@ pluginManagement {
 }
 
 plugins {
-    id 'io.github.nanofaas.build' version '0.1.10'
+    id 'io.github.nanofaas.build' version '0.1.11'
 }
 ```
 
@@ -147,7 +147,7 @@ with Docker before writing the report. With the architecture option,
 default output paths use `build/recipes-by-architecture/<arch>/<name>`
 or `build/recipe-cli-by-architecture/<arch>/<name>`. Explicit
 output paths must be unique for each build. These options preserve the
-original profile hash. They require the candidate plugin after 0.1.10.
+original profile hash. They require plugin 0.1.11 or later.
 
 A v3 Dockerfile service can select an SDK catalog entry directly. For
 example, `{name: watchdog, sdk: dockerfile, sdkEntry: bash, container: {image: watchdog}}`
@@ -218,7 +218,7 @@ Validating a recipe and building a JVM artifact need no Docker daemon or GraalVM
 Create `recipes/tutorial.yaml`:
 
 ```yaml
-# yaml-language-server: $schema=https://raw.githubusercontent.com/Nanofaas/nanofaas-gradle-plugin/v0.1.10/src/main/resources/recipes/recipe-v2.schema.json
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Nanofaas/nanofaas-gradle-plugin/v0.1.11/src/main/resources/recipes/recipe-v2.schema.json
 schemaVersion: 2
 name: tutorial
 controlPlane:
@@ -596,8 +596,8 @@ For a release, set `version` in `gradle.properties`, commit and push the changes
 then push a matching version tag:
 
 ```bash
-git tag v0.1.10
-git push origin v0.1.10
+git tag v0.1.11
+git push origin v0.1.11
 ```
 
 The workflow rejects a tag whose version differs from `gradle.properties`, checks
