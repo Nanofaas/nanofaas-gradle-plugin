@@ -7,7 +7,7 @@ conflicts, composes OpenAPI documents, and validates and assembles YAML recipes.
 - Repository: `Nanofaas/nanofaas-gradle-plugin`
 - Plugin ID: `io.github.nanofaas.build`
 - Implementation artifact: `io.github.nanofaas:nanofaas-gradle-plugin`
-- Release: `0.1.11`
+- Release: `0.1.12`
 - Requirements: **Java 25**, **Gradle 9.7.1** (the included wrapper).
 - License: [MIT](LICENSE).
 
@@ -20,7 +20,7 @@ remain unchanged.
 
 ## Apply the plugin
 
-Apply version `0.1.11` from the Gradle Plugin Portal in
+Apply version `0.1.12` from the Gradle Plugin Portal in
 **`settings.gradle`**, before the project includes:
 
 ```groovy
@@ -32,7 +32,7 @@ pluginManagement {
 }
 
 plugins {
-    id 'io.github.nanofaas.build' version '0.1.11'
+    id 'io.github.nanofaas.build' version '0.1.12'
 }
 ```
 
@@ -127,7 +127,8 @@ block publication. In the Rust checkout, native `kind: nanofaas-rust` recipes
 delegate to xtask even when the plugin is loaded. Cargo remains usable
 directly.
 
-For a Java server with the built-in `containerd-deployment-provider`, pass
+Starting with 0.1.12, for a Java server with the built-in
+`containerd-deployment-provider`, pass
 `-PcontainerdMavenLocal=true -Dmaven.repo.local=/absolute/path/to/staged-m2`
 to the platform. The Java build receives these options for validation and
 assembly. Relative repository paths resolve from the platform root. Functions,
@@ -224,7 +225,7 @@ Validating a recipe and building a JVM artifact need no Docker daemon or GraalVM
 Create `recipes/tutorial.yaml`:
 
 ```yaml
-# yaml-language-server: $schema=https://raw.githubusercontent.com/Nanofaas/nanofaas-gradle-plugin/v0.1.11/src/main/resources/recipes/recipe-v2.schema.json
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Nanofaas/nanofaas-gradle-plugin/v0.1.12/src/main/resources/recipes/recipe-v2.schema.json
 schemaVersion: 2
 name: tutorial
 controlPlane:
@@ -602,8 +603,8 @@ For a release, set `version` in `gradle.properties`, commit and push the changes
 then push a matching version tag:
 
 ```bash
-git tag v0.1.11
-git push origin v0.1.11
+git tag v0.1.12
+git push origin v0.1.12
 ```
 
 The workflow rejects a tag whose version differs from `gradle.properties`, checks
