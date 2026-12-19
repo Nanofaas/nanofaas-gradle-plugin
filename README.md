@@ -1,6 +1,6 @@
 # NanoFaaS Gradle Plugin
 
-A Gradle **settings plugin** for building [NanoFaaS](https://github.com/Nanofaas/nanofaas)
+A Gradle **settings plugin** for building [NanoFaaS](https://github.com/Nanofaas/nanofaas-platform/tree/main)
 distributions. It discovers control-plane modules, checks their requirements and
 conflicts, composes OpenAPI documents, and validates and assembles YAML recipes.
 
@@ -211,13 +211,17 @@ the requested Linux architectures. There is no fallback to host compilation.
 ### 1. Get NanoFaaS
 
 ```bash
-git clone https://github.com/Nanofaas/nanofaas.git
-cd nanofaas
-./gradlew listRecipeFunctions
+git clone --branch main https://github.com/Nanofaas/nanofaas-platform.git
+cd nanofaas-platform
 ```
 
-Use a NanoFaaS revision that consumes this plugin version. The catalog lists the
-function and service implementations available in that checkout.
+Use JDK 25. Check that `pluginVersion` in `bom.yaml` matches
+`nanofaasPluginVersion` in `gradle.properties`. This tutorial uses 0.1.12.
+The platform resolves the control plane from the BOM. For optional function
+discovery, check out the [functions catalog](https://github.com/Nanofaas/nanofaas-functions)
+at `sources.functions.rev`. In that checkout, run
+`git submodule update --init .nanofaas/sdk` and `./gradlew listRecipeFunctions`.
+Return to the platform checkout for the remaining steps.
 Validating a recipe and building a JVM artifact need no Docker daemon or GraalVM.
 
 ### 2. Write a recipe
@@ -274,7 +278,7 @@ controlPlane:
 
 Use `-PrecipeTag=<tag>` to replace the image tag in CI. Native recipes use
 `build.mode: native` and need GraalVM on the host, or the NanoFaaS container builder.
-The complete [recipe guide](https://github.com/Nanofaas/nanofaas/blob/main/docs/recipes.md)
+The [Java recipe guide](https://github.com/Nanofaas/nanofaas-control-plane-java/blob/main/docs/recipes.md)
 covers functions, services, native options, buildx and output ownership.
 
 ## Build the Java CLI from a recipe
@@ -560,18 +564,19 @@ cd nanofaas-gradle-plugin
 
 The plugin suite uses temporary fixture projects and a fake Docker executable;
 it does not need a NanoFaaS checkout, Docker daemon or registry credentials.
-To try changes in a sibling NanoFaaS checkout, without publishing:
+To test a local plugin build, use the platform checkout from the tutorial
+as a sibling of the plugin repository.
 
 ```bash
-cd ../nanofaas
+cd ../nanofaas-platform
 ./gradlew validateRecipe -Precipe=recipes/local-demo.yaml \
-  -PnanofaasGradlePluginDir=../nanofaas-gradle-plugin
-./gradlew test -PnanofaasGradlePluginDir=../nanofaas-gradle-plugin
+  -PnanofaasPluginDir="$PWD/../nanofaas-gradle-plugin"
+./gradlew test -PnanofaasPluginDir="$PWD/../nanofaas-gradle-plugin"
 ```
 
-The override is explicit; ordinary builds resolve the pinned Portal release.
-You can persist the override as `nanofaasGradlePluginDir=/absolute/path/to/checkout`
-in your **user-level** `~/.gradle/gradle.properties` while developing both repositories.
+The platform uses `nanofaasPluginDir`. The Java control-plane checkout
+uses `nanofaasGradlePluginDir` for the same purpose. Omit the override to
+verify the published version.
 
 ### Check the published marker locally
 
