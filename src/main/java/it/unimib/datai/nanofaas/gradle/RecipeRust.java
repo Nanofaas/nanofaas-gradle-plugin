@@ -44,11 +44,18 @@ final class RecipeRust {
     RecipeRust(Project project, RecipeReader.Document recipe) {
         Object property = project.findProperty("nanofaasRustDir");
         Path root = project.getRootDir().toPath();
-        Object role = project.findProperty("nanofaasRole");
-        if (property == null && (role != null || recipe.declaredVersion() >= 3) && !"rust".equals(role)) {
-            throw RecipeReader.failure(recipe.source(), "Rust builds require -PnanofaasRustDir or a pinned Rust source");
+        if (property != null) {
+            String path = property.toString();
+            if (path.isBlank()) {
+                throw RecipeReader.failure(recipe.source(), "nanofaasRustDir must not be blank");
+            }
+            checkout = root.resolve(path).normalize();
+        } else if ("rust".equals(project.findProperty("nanofaasRole"))) {
+            checkout = root;
+        } else {
+            throw RecipeReader.failure(recipe.source(), "Rust builds require -PnanofaasRustDir=<checkout> "
+                    + "or a pinned Rust source in the platform BOM");
         }
-        checkout = root.resolve(property != null ? property.toString() : role == null ? "../nanofaas-rust" : ".").normalize();
         if (!Files.isRegularFile(checkout.resolve("xtask/Cargo.toml"))) {
             throw RecipeReader.failure(recipe.source(), "cannot find the Rust xtask in " + checkout
                     + "; set -PnanofaasRustDir to the Rust checkout");

@@ -7,7 +7,7 @@ conflicts, composes OpenAPI documents, and validates and assembles YAML recipes.
 - Repository: `Nanofaas/nanofaas-gradle-plugin`
 - Plugin ID: `io.github.nanofaas.build`
 - Implementation artifact: `io.github.nanofaas:nanofaas-gradle-plugin`
-- Release: `0.1.12`
+- Release: `0.1.13`
 - Requirements: **Java 25**, **Gradle 9.7.1** (the included wrapper).
 - License: [MIT](LICENSE).
 
@@ -20,7 +20,7 @@ remain unchanged.
 
 ## Apply the plugin
 
-Apply version `0.1.12` from the Gradle Plugin Portal in
+Apply version `0.1.13` from the Gradle Plugin Portal in
 **`settings.gradle`**, before the project includes:
 
 ```groovy
@@ -32,7 +32,7 @@ pluginManagement {
 }
 
 plugins {
-    id 'io.github.nanofaas.build' version '0.1.12'
+    id 'io.github.nanofaas.build' version '0.1.13'
 }
 ```
 
@@ -53,7 +53,7 @@ and supports pinning multiple components in a platform BOM.
 | `functions` | Functions and services, including `listRecipeFunctions` for explicit discovery. |
 | `platform` | Complete distributions, including mixed recipes. |
 | `sdks` | The SDK build owns its lifecycle. No distribution tasks. |
-| Unset | Existing Java monorepo behavior, including the legacy adjacent Rust default. |
+| Unset | Legacy Java monorepo. Pass `-PnanofaasRustDir` for a Rust control plane. |
 
 Versions 1 and 2 retain their schemas. Version 3 permits a server, functions,
 services or a combination. It requires work and a matching server for a CLI.
@@ -216,7 +216,7 @@ cd nanofaas-platform
 ```
 
 Use JDK 25. Check that `pluginVersion` in `bom.yaml` matches
-`nanofaasPluginVersion` in `gradle.properties`. This tutorial uses 0.1.12.
+`nanofaasPluginVersion` in `gradle.properties`. Use the version pinned by that checkout.
 The platform resolves the control plane from the BOM. For optional function
 discovery, check out the [functions catalog](https://github.com/Nanofaas/nanofaas-functions)
 at `sources.functions.rev`. In that checkout, run
@@ -229,7 +229,7 @@ Validating a recipe and building a JVM artifact need no Docker daemon or GraalVM
 Create `recipes/tutorial.yaml`:
 
 ```yaml
-# yaml-language-server: $schema=https://raw.githubusercontent.com/Nanofaas/nanofaas-gradle-plugin/v0.1.12/src/main/resources/recipes/recipe-v2.schema.json
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Nanofaas/nanofaas-gradle-plugin/v0.1.13/src/main/resources/recipes/recipe-v2.schema.json
 schemaVersion: 2
 name: tutorial
 controlPlane:
@@ -367,10 +367,21 @@ and `moduleSources` with each module's origin, version and revision.
 
 Use `schemaVersion: 2` and `controlPlane.build.mode: rust`. The plugin
 delegates the exact module selection and build to the Rust checkout's
-`xtask`. Cargo and the Rust toolchain must be on the build host. By
-default the legacy checkout is `../nanofaas-rust` relative to the Gradle project.
-Use `-PnanofaasRustDir=/path/to/nanofaas-rust` to select a clean checkout
-that contains `scripts/stage-control-plane-rootfs.sh`.
+`xtask`. Cargo and the Rust toolchain must be on the build host.
+
+When upgrading a legacy Java build from 0.1.12 or earlier, supply the Rust
+checkout explicitly. Keep the v2 recipe unchanged. The plugin no longer
+searches sibling directories. Relative paths start at the Gradle project
+root. Select a clean checkout containing `xtask/Cargo.toml` and
+`scripts/stage-control-plane-rootfs.sh`.
+
+```sh
+./gradlew validateRecipe -Precipe=recipe.yaml \
+  -PnanofaasRustDir=/work/nanofaas-control-plane-rust
+```
+
+The Rust role uses its own project root by default. A platform build
+resolves the Rust revision from its BOM unless given a local override.
 
 ```yaml
 schemaVersion: 2
@@ -446,7 +457,7 @@ only `platform/core` and `platform/modules/async-queue`, run this from the plugi
 checkout after providing its path:
 
 ```bash
-scripts/verify-rust-module-sources.sh /path/to/partial-nanofaas-rust
+scripts/verify-rust-module-sources.sh /path/to/partial-nanofaas-control-plane-rust
 ```
 
 Add `--assemble` to also run `assembleRecipe` for the core and internal
@@ -454,7 +465,7 @@ Add `--assemble` to also run `assembleRecipe` for the core and internal
 binary and manifest without publishing an image:
 
 ```bash
-scripts/verify-rust-module-sources.sh --assemble /path/to/nanofaas-rust
+scripts/verify-rust-module-sources.sh --assemble /path/to/nanofaas-control-plane-rust
 ```
 
 The verification uses the real `xtask` for the core, the internal
@@ -608,8 +619,8 @@ For a release, set `version` in `gradle.properties`, commit and push the changes
 then push a matching version tag:
 
 ```bash
-git tag v0.1.12
-git push origin v0.1.12
+git tag v0.1.13
+git push origin v0.1.13
 ```
 
 The workflow rejects a tag whose version differs from `gradle.properties`, checks

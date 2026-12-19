@@ -1003,6 +1003,47 @@ class RecipePluginTest {
     }
 
     @Test
+    void legacyRustRecipeRequiresExplicitCheckoutEvenWithSibling() throws IOException {
+        Path sibling = Files.move(rustCargo().getParent(), projectDir.resolve("nanofaas-rust"));
+        write("host/settings.gradle", "plugins { id 'io.github.nanofaas.build' }\n");
+        write("host/recipe.yaml", V2_HEADER + "controlPlane: {modules: [], build: {mode: rust}}\n");
+        GradleRunner host = runner("validateRecipe", "-Precipe=recipe.yaml")
+                .withProjectDir(projectDir.resolve("host").toFile())
+                .withEnvironment(Map.of("CARGO", sibling.resolve("cargo").toString()));
+
+        assertThat(host.buildAndFail().getOutput()).contains("Rust builds require -PnanofaasRustDir");
+        assertThat(sibling.resolve("cargo.log")).doesNotExist();
+
+        host.withArguments("validateRecipe", "-Precipe=recipe.yaml", "-PnanofaasRustDir=" + sibling).build();
+        assertThat(Files.readAllLines(sibling.resolve("cargo.log")))
+                .containsExactly("run -p xtask --locked -- modules validate --preset core");
+    }
+
+    @Test
+    void blankRustOverrideCannotSelectTheHostProject() throws IOException {
+        recipe(V2_HEADER + "controlPlane: {modules: [], build: {mode: rust}}\n");
+        write("xtask/Cargo.toml", "");
+        write("Cargo.toml", "[workspace.package]\nversion = \"0.1.0\"\n");
+        Path cargo = rustCargo();
+        BuildResult result = runner("validateRecipe", "-Precipe=recipe.yaml", "-PnanofaasRustDir=")
+                .withEnvironment(Map.of("CARGO", cargo.toString())).buildAndFail();
+        assertThat(result.getOutput()).contains("nanofaasRustDir must not be blank");
+        assertThat(projectDir.resolve("cargo.log")).doesNotExist();
+    }
+
+    @Test
+    void rustRoleUsesItsOwnCheckoutWithoutAnOverride() throws IOException {
+        Path cargo = rustCargo();
+        write("rust-checkout/settings.gradle", "plugins { id 'io.github.nanofaas.build' }\n");
+        write("rust-checkout/recipe.yaml", "schemaVersion: 3\nname: demo\ncontrolPlane: {modules: [], build: {mode: rust}}\n");
+        runner("validateRecipe", "-Precipe=recipe.yaml", "-PnanofaasRole=rust")
+                .withProjectDir(cargo.getParent().toFile())
+                .withEnvironment(Map.of("CARGO", cargo.toString())).build();
+        assertThat(Files.readAllLines(cargo.resolveSibling("cargo.log")))
+                .containsExactly("run -p xtask --locked -- modules validate --preset core");
+    }
+
+    @Test
     void validatesMixedRustImageRecipeOnMacOs() throws IOException {
         recipe(V2_HEADER + """
                 registry: {repository: registry.example/team, tag: rust, platforms: [linux/amd64, linux/arm64]}
