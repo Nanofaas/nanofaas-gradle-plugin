@@ -1,6 +1,6 @@
 # NanoFaaS Gradle Plugin
 
-A Gradle **settings plugin** for building [NanoFaaS](https://github.com/Nanofaas/nanofaas-platform/tree/main)
+A Gradle **settings plugin** for building [NanoFaaS](https://github.com/Nanofaas/nanofaas/tree/main)
 distributions. It discovers control-plane modules, checks their requirements and
 conflicts, composes OpenAPI documents, and validates and assembles YAML recipes.
 
@@ -211,8 +211,8 @@ the requested Linux architectures. There is no fallback to host compilation.
 ### 1. Get NanoFaaS
 
 ```bash
-git clone --branch main https://github.com/Nanofaas/nanofaas-platform.git
-cd nanofaas-platform
+git clone --branch main https://github.com/Nanofaas/nanofaas.git
+cd nanofaas
 ```
 
 Use JDK 25. Check that `pluginVersion` in `bom.yaml` matches
@@ -579,7 +579,7 @@ To test a local plugin build, use the platform checkout from the tutorial
 as a sibling of the plugin repository.
 
 ```bash
-cd ../nanofaas-platform
+cd ../nanofaas
 ./gradlew validateRecipe -Precipe=recipes/local-demo.yaml \
   -PnanofaasPluginDir="$PWD/../nanofaas-gradle-plugin"
 ./gradlew test -PnanofaasPluginDir="$PWD/../nanofaas-gradle-plugin"
