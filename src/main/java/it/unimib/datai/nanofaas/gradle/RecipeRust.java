@@ -134,22 +134,9 @@ final class RecipeRust {
         return checkout;
     }
 
-    JsonNode assembleCli(ExecOperations exec, Path directory, String name) {
-        ObjectNode nativeRecipe = JSON.createObjectNode().put("kind", "nanofaas-rust").put("schemaVersion", 1)
-                .put("name", name);
-        nativeRecipe.putObject("controlPlane").put("profile", profile).put("cli", true).set("modules", selection());
-        try {
-            Path input = Files.createTempFile("nanofaas-cli-", ".json");
-            try {
-                Files.writeString(input, JSON.writeValueAsString(nativeRecipe));
-                cargo(exec, List.of("recipe", "cli", "--recipe", input.toString(), "--output", directory.toString()));
-                return readVerifiedManifest(directory, true);
-            } finally {
-                Files.deleteIfExists(input);
-            }
-        } catch (IOException exception) {
-            throw new GradleException("Cannot prepare the Rust CLI recipe", exception);
-        }
+    JsonNode assembleCli(ExecOperations exec, Path directory) {
+        xtask(exec, List.of("build"), "--cli", "--verify", "--profile", profile, "--output", directory.toString());
+        return readVerifiedManifest(directory, true);
     }
 
     JsonNode readVerifiedManifest(Path directory) {

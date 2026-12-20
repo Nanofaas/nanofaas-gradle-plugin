@@ -102,7 +102,7 @@
     "javaModuleSource": {
       "allOf": [
         {"$ref": "#/$defs/moduleSource"},
-        {"if": {"type": "object"}, "then": {"properties": {
+        {"if": {"type": "object"}, "then": {"not": {"required": ["path", "package"]}, "properties": {
           "package": {"type": "string", "pattern": "^[A-Za-z0-9_-]+(?:[.][A-Za-z0-9_-]+)*:[A-Za-z0-9_-]+(?:[.][A-Za-z0-9_-]+)*$"}
         }}}
       ]
@@ -123,6 +123,7 @@
               "pattern": "^(?!/)(?![A-Za-z]:[\\\\/])",
               "not": {"pattern": "[\\u0000\\n\\r]"}
             },
+            "package": {"$ref": "#/$defs/slug"},
             "version": {"$ref": "#/$defs/moduleVersion"}
           }
         },

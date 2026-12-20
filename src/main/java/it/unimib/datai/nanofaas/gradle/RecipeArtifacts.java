@@ -183,7 +183,7 @@ final class RecipeArtifacts {
                         RecipeOutput.requireOwned(recipe.source(), output, rootDir);
                         rust.assemble(services.getExec(), output.resolve(rustTarget.stagingDir()),
                                 task.getTemporaryDir().toPath(), rustTarget.image() != null);
-                        if (includeCli) rust.assembleCli(services.getExec(), output.resolve("cli"), recipe.data().get("name").asText());
+                        if (includeCli) rust.assembleCli(services.getExec(), output.resolve("cli"));
                     });
                 });
         // Not a doLast of the Sync: with every Java component built in the container, the Sync has no source, is
@@ -670,7 +670,7 @@ final class RecipeArtifacts {
     }
 
     private static void addRustCli(ObjectNode report, RecipeRust rust, ExecOperations exec, Path output) {
-        recordRustCli(report, rust.assembleCli(exec, output.resolve("cli"), report.at("/recipe/name").asText()));
+        recordRustCli(report, rust.assembleCli(exec, output.resolve("cli")));
     }
 
     private static void recordRustCli(ObjectNode report, JsonNode manifest) {

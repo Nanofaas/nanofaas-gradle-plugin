@@ -1148,7 +1148,7 @@ class RecipePluginTest {
 
     @Test
     void rustCliIsVerifiedWithoutAssemblingServerOrFunctions() throws IOException {
-        recipe("schemaVersion: 3\nname: demo\ncontrolPlane: {modules: [], build: {mode: rust}}\n"
+        recipe("schemaVersion: 3\nname: demo\ncontrolPlane: {modules: [], build: {mode: rust, profile: dev}}\n"
                 + "cli: {build: {mode: rust}}\n"
                 + "functions: [{name: missing, sdk: python, container: {image: missing}}]\n");
         Path cargo = rustCargo();
@@ -1161,7 +1161,7 @@ class RecipePluginTest {
         assertThat(distribution.path("components").size()).isEqualTo(1);
         assertThat(distribution.at("/components/0/source/local").asBoolean()).isTrue();
         assertThat(distribution.at("/components/0/rust/binarySha256").asText()).isEqualTo(sha256(cli.resolve("cli/nanofaas")));
-        assertThat(projectDir.resolve("rust-checkout/cargo.log")).content().contains("recipe cli").doesNotContain("-- build");
+        assertThat(projectDir.resolve("rust-checkout/cargo.log")).content().contains("-- build --preset core --cli --verify --profile dev --output").doesNotContain("recipe cli", "--recipe");
         assertThat(projectDir.resolve("build/recipes/demo")).doesNotExist();
     }
 
@@ -1255,15 +1255,15 @@ class RecipePluginTest {
                     if [ "$3" = --module-sources-file ]; then cat "$4" >> module-sources.log; fi
                     exit 0
                 fi
-                if [ "$1" = recipe ]; then
-                    test "$2" = cli && test "$3" = --recipe && test "$5" = --output
-                    grep -q '"modules":\\[\\]' "$4"
-                    mkdir -p "$6"
-                    printf '#!/bin/sh\\nexit 0\\n' > "$6/nanofaas"
-                    chmod +x "$6/nanofaas"
-                    sha=$(sha256sum "$6/nanofaas")
-                    printf '{"schemaVersion":1,"artifact":"cli","modules":[],"moduleSources":[],"sourceCommit":"%040d","lockfileSha256":"%064d","profile":"release","target":"x86_64-unknown-linux-gnu","binarySha256":"%s"}\\n' \\
-                        1 1 "${sha%% *}" > "$6/artifact-manifest.json"
+                if [ "$1" = build ] && [ "$4" = --cli ]; then
+                    test "$2" = --preset && test "$3" = core
+                    test "$5" = --verify && test "$6" = --profile && test "$7" = dev && test "$8" = --output
+                    mkdir -p "$9"
+                    printf '#!/bin/sh\\nexit 0\\n' > "$9/nanofaas"
+                    chmod +x "$9/nanofaas"
+                    sha=$(sha256sum "$9/nanofaas")
+                    printf '{"schemaVersion":1,"artifact":"cli","modules":[],"moduleSources":[],"sourceCommit":"%040d","lockfileSha256":"%064d","profile":"dev","target":"x86_64-unknown-linux-gnu","binarySha256":"%s"}\\n' \\
+                        1 1 "${sha%% *}" > "$9/artifact-manifest.json"
                     exit 0
                 fi
                 test "$1" = build

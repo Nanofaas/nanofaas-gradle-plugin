@@ -101,6 +101,15 @@ contents = descriptor.read_text().replace("schemaVersion=1\n", "schemaVersion=2\
 descriptor.write_text(contents + f"requires.core=>={sys.argv[3]}\n")
 PY
 
+module_package=$(python3 - "$module_dir/Cargo.toml" <<'PYTHON'
+import sys
+import tomllib
+from pathlib import Path
+
+print(tomllib.loads(Path(sys.argv[1]).read_text())["package"]["name"])
+PYTHON
+)
+
 module_version=$(python3 - "$rust_root" "$module_dir/Cargo.toml" <<'PY'
 import sys
 import tomllib
@@ -139,6 +148,7 @@ controlPlane:
     - async-queue
     - id: async-queue
       path: local-async-queue
+      package: "$module_package"
       version: "$module_version"
   build: {mode: rust}
 EOF
@@ -174,6 +184,16 @@ run_assembly() {
 run_validation verify-core
 run_validation verify-async
 run_validation verify-same-name
+sed "s/package: \"$module_package\"/package: \"wrong-module-package\"/" \
+    "$temp_root/verify-same-name.yaml" > "$temp_root/verify-wrong-package.yaml"
+if run_validation verify-wrong-package 2>/dev/null; then
+    echo "Expected the wrong Cargo package name to fail validation" >&2
+    exit 1
+fi
+grep -Fq 'module package name mismatch: expected wrong-module-package' "$temp_root/verify-wrong-package.log" || {
+    cat "$temp_root/verify-wrong-package.log" >&2
+    exit 1
+}
 if [ "$assemble" -eq 1 ]; then
     run_assembly verify-core
     run_assembly verify-async

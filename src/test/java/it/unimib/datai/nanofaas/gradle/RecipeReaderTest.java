@@ -330,6 +330,29 @@ class RecipeReaderTest {
         assertThat(controlPlane.path("config").isMissingNode()).isTrue();
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "rust|path: ../addon, package: invalid:package",
+            "rust|path: ../addon, unexpected: value",
+            "jvm|path: ../addon, package: org.example:addon",
+            "rust|git: https://example.org/addon.git, rev: '0123456789012345678901234567890123456789', package: addon",
+            "rust|registry: company, package: invalid:package"
+    })
+    void rejectsUnsupportedModuleSourceFields(String fixture) throws IOException {
+        String[] parts = fixture.split("\\|", 2);
+        Path file = write("""
+                schemaVersion: 3
+                name: demo
+                controlPlane:
+                  modules: [{id: addon, %s, version: "2.3.1"}]
+                  build: {mode: %s}
+                """.formatted(parts[1], parts[0]));
+
+        assertThatThrownBy(() -> new RecipeReader().read(file, null))
+                .isInstanceOf(GradleException.class)
+                .hasMessageContaining("modules");
+    }
+
     @Test
     void acceptsExplicitRustModuleSourcesAlongsideLegacyIds() throws IOException {
         Path file = write("""
@@ -338,7 +361,7 @@ class RecipeReaderTest {
                 controlPlane:
                   modules:
                     - async-queue
-                    - {id: local-addon, path: ../addon, version: "2.3.1"}
+                    - {id: async-queue, path: ../addon, package: nanofaas-custom-queue, version: "2.3.1"}
                     - {id: git-addon, git: https://example.org/addon.git, rev: 0123456789012345678901234567890123456789, subdir: platform/addon, version: "1.4.0"}
                     - {id: ssh-addon, git: ssh://git@example.org/ssh-addon.git, rev: 0123456789012345678901234567890123456789, version: "1.0.0"}
                     - {id: registry-addon, registry: company, package: nanofaas-addon, version: "1.2.0"}
@@ -350,6 +373,9 @@ class RecipeReaderTest {
         assertThat(modules.size()).isEqualTo(5);
         assertThat(modules.get(0).asText()).isEqualTo("async-queue");
         assertThat(modules.get(1).path("path").asText()).isEqualTo("../addon");
+        assertThat(modules.get(1).path("id").asText()).isEqualTo("async-queue");
+        assertThat(modules.get(1).path("package").asText()).isEqualTo("nanofaas-custom-queue");
+        assertThat(modules.get(1).path("version").asText()).isEqualTo("2.3.1");
         assertThat(modules.get(2).path("subdir").asText()).isEqualTo("platform/addon");
         assertThat(modules.get(3).path("git").asText()).isEqualTo("ssh://git@example.org/ssh-addon.git");
         assertThat(modules.get(4).path("registry").asText()).isEqualTo("company");

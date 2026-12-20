@@ -406,7 +406,7 @@ final class RecipeTasks {
             System.out.println("Control-plane modules: " + (modules.isEmpty() ? "(core only)" : String.join(", ", modules)));
         }
         if (recipe.data().path("cli").isObject()) {
-            String builder = RecipeRust.selected(recipe.data()) ? "cargo xtask recipe cli" : ":nanofaas-cli:distZip";
+            String builder = RecipeRust.selected(recipe.data()) ? "cargo xtask build --cli" : ":nanofaas-cli:distZip";
             System.out.println("CLI artifact: " + builder + " (included in full assembly)");
         }
         List<String> platforms = RecipeBuildx.platforms(recipe.data());
