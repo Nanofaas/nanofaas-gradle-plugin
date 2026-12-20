@@ -120,7 +120,7 @@ final class RecipeOutput {
         }
     }
 
-    /** Validate the required report structure before using a legacy report as evidence of ownership. */
+    /** Validate the required report structure before using a report as evidence of ownership. */
     static boolean validReport(JsonNode json) {
         if (json == null || !json.isObject() || !json.path("schemaVersion").isIntegralNumber()
                 || !json.path("schemaVersion").canConvertToInt()) {
@@ -128,7 +128,7 @@ final class RecipeOutput {
         }
         int version = json.get("schemaVersion").intValue();
         JsonNode recipe = json.path("recipe");
-        if ((version != 1 && version != 2) || !recipe.isObject()
+        if (version != 2 || !recipe.isObject()
                 || !matches(recipe.path("name"), "[a-z0-9]+(?:-[a-z0-9]+)*")
                 || !matches(recipe.path("sha256"), "[0-9a-f]{64}")
                 || !matches(json.path("tag"), "[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}")) {
@@ -150,7 +150,7 @@ final class RecipeOutput {
             if (matches(module, slug)) continue;
             JsonNode evidence = json.path("moduleSources").path(i);
             String origin = evidence.path("origin").asText("");
-            if (version != 2 || !matches(evidence.path("id"), slug)
+            if (!matches(evidence.path("id"), slug)
                     || !evidence.path("origin").isTextual() || origin.isBlank() || origin.equals("official")
                     || !module.isTextual() || !module.asText().equals(evidence.get("id").asText() + "@" + origin)) {
                 return false;
@@ -163,8 +163,8 @@ final class RecipeOutput {
         for (JsonNode component : components) {
             if (!component.isObject() || !matches(component.path("name"), "[a-z0-9]+(?:-[a-z0-9]+)*")
                     || !matches(component.path("sdk"), "java|java-lite|python|javascript|go|bash|rust|dockerfile")
-                    || !matches(component.path("mode"), version == 2 ? "jvm|native|container|rust" : "jvm|native|container")
-                    || (version == 2 && !matches(component.path("kind"), "control-plane|function|service|cli"))) {
+                    || !matches(component.path("mode"), "jvm|native|container|rust")
+                    || !matches(component.path("kind"), "control-plane|function|service|cli")) {
                 return false;
             }
             JsonNode artifact = component.path("artifact");
@@ -203,7 +203,7 @@ final class RecipeOutput {
             // The buildx path keeps no local image, hence no id: its images are pinned by digest once published.
             boolean buildx = platforms.isArray() && !platforms.isEmpty();
             boolean published = image.path("status").asText().equals("published");
-            if ((version == 2 && !buildx && !matches(image.path("id"), "sha256:[0-9a-f]{64}"))
+            if ((!buildx && !matches(image.path("id"), "sha256:[0-9a-f]{64}"))
                     || (published && !matches(image.path("digest"), "sha256:[0-9a-f]{64}"))
                     || (buildx && published && !coversPlatforms(image.path("manifests"), platforms))) {
                 return false;

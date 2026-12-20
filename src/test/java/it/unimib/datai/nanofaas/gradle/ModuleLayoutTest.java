@@ -245,6 +245,7 @@ class ModuleLayoutTest {
      * places discovery must not visit.
      */
     private void writeFixture(String k8sDir) throws IOException {
+        Files.writeString(projectDir.resolve("gradle.properties"), "nanofaasRole=java\n");
         write("settings.gradle", """
                 plugins { id 'io.github.nanofaas.build' }
                 include('control-plane'); project(':control-plane').projectDir = file('platform/control-plane')

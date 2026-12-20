@@ -3,22 +3,13 @@ package it.unimib.datai.nanofaas.gradle;
 import com.fasterxml.jackson.databind.JsonNode;
 import org.gradle.api.GradleException;
 import org.gradle.api.Project;
-import org.gradle.api.artifacts.Configuration;
-import org.gradle.api.artifacts.ProjectDependency;
-import org.gradle.api.plugins.JavaApplication;
-
-import java.io.IOException;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.stream.Collectors;
-import java.util.stream.Stream;
 
 /**
  * Resolves a recipe against the evaluated build and registers the recipe tasks on the root project.
@@ -27,10 +18,8 @@ import java.util.stream.Stream;
 final class RecipeTasks {
 
     private static final String GROUP = "distribution";
-    private static final List<String> DOCKERFILE_SDKS = List.of("bash", "go", "javascript", "python", "rust");
 
-    /** An implementation present in this checkout; {@code projectPath} is null for Dockerfile SDKs. */
-    record Implementation(String name, String sdk, Path directory, String projectPath, List<String> modes) {
+    record Implementation(String name, String sdk, Path directory, List<String> modes) {
     }
 
     /**
@@ -60,32 +49,31 @@ final class RecipeTasks {
     private final Project root;
     private final RecipeReader.Document recipe;
     private final boolean cliOnly;
-    private final boolean standalone;
     private final Map<String, RecipeCatalog.Resolved> selected = new HashMap<>();
     private List<Target> targets;
 
-    private RecipeTasks(Project root, RecipeReader.Document recipe, boolean cliOnly, RecipeRole role) {
+    private RecipeTasks(Project root, RecipeReader.Document recipe, boolean cliOnly) {
         this.root = root;
         this.recipe = recipe;
         this.cliOnly = cliOnly;
-        this.standalone = role == RecipeRole.FUNCTIONS;
     }
 
     /** @param recipe the validated recipe, or null when {@code -Precipe} is absent (only the catalog works) */
     static void register(Project root, RecipeReader.Document recipe, RecipeRole role, boolean cliOnly) {
-        RecipeTasks recipeTasks = new RecipeTasks(root, recipe, cliOnly, role);
         if (role == RecipeRole.PLATFORM) {
             registerPlatform(root, recipe);
             return;
         }
-        if (role == RecipeRole.LEGACY || role == RecipeRole.FUNCTIONS) {
+        RecipeTasks recipeTasks = new RecipeTasks(root, recipe, cliOnly);
+        if (role == RecipeRole.FUNCTIONS) {
             root.getTasks().register("listRecipeFunctions", task -> {
                 task.setGroup(GROUP);
                 task.setDescription("Lists the function implementations a recipe can select.");
                 task.doLast(ignored -> {
-                    recipeTasks.catalog().forEach(RecipeTasks::printImplementation);
+                    Path catalog = root.getRootDir().toPath();
+                    RecipeCatalog.list(catalog, "function").forEach(RecipeTasks::printImplementation);
                     System.out.println("Services:");
-                    recipeTasks.serviceCatalog().forEach(RecipeTasks::printImplementation);
+                    RecipeCatalog.list(catalog, "service").forEach(RecipeTasks::printImplementation);
                 });
             });
         }
@@ -143,69 +131,6 @@ final class RecipeTasks {
         return false;
     }
 
-    /** Java implementations under {@code parentPath} depending on the SDK their directory name implies. */
-    private List<Implementation> javaImplementations(Path rootDir, String parentPath, boolean servicesOnly) {
-        List<Implementation> implementations = new ArrayList<>();
-        for (Project project : root.getAllprojects()) {
-            if (project.getParent() == null || !project.getParent().getPath().equals(parentPath)) {
-                continue;
-            }
-            String sdk = javaSdkOf(project);
-            boolean lite = "java-lite".equals(sdk);
-            if (sdk == null || (servicesOnly && lite) || lite != project.getName().endsWith("-lite")
-                    || !inside(rootDir, project.getProjectDir().toPath())) {
-                continue;
-            }
-            Set<String> taskNames = project.getTasks().getNames();
-            List<String> modes = Stream.of("jvm", "native").filter(mode -> taskNames.contains(taskName(sdk, mode))).toList();
-            if (!modes.isEmpty()) {
-                String name = lite ? project.getName().substring(0, project.getName().length() - "-lite".length())
-                        : project.getName();
-                implementations.add(new Implementation(name, sdk, relative(project.getProjectDir().toPath()),
-                        project.getPath(), modes));
-            }
-        }
-        return implementations;
-    }
-
-    /** Dockerfile implementations: {@code <parent>/<name>/Dockerfile}, listed under {@code sdk}. */
-    private List<Implementation> dockerfileImplementations(Path rootDir, Path parent, String sdk) {
-        List<Implementation> implementations = new ArrayList<>();
-        if (!Files.isDirectory(parent)) {
-            return implementations;
-        }
-        try (Stream<Path> directories = Files.list(parent)) {
-            directories.filter(directory -> Files.isRegularFile(directory.resolve("Dockerfile")))
-                    .filter(directory -> inside(rootDir, directory))
-                    .forEach(directory -> implementations.add(new Implementation(directory.getFileName().toString(),
-                            sdk, relative(directory), null, List.of("container"))));
-        } catch (IOException exception) {
-            throw new GradleException("Cannot list " + parent, exception);
-        }
-        return implementations;
-    }
-
-    List<Implementation> catalog() {
-        if (standalone) return RecipeCatalog.list(root.getRootDir().toPath(), "function");
-        Path rootDir = realPath(root.getRootDir().toPath());
-        List<Implementation> implementations = new ArrayList<>(javaImplementations(rootDir, ":functions:java", false));
-        for (String sdk : DOCKERFILE_SDKS) {
-            implementations.addAll(dockerfileImplementations(rootDir, rootDir.resolve("functions").resolve(sdk), sdk));
-        }
-        implementations.sort(Comparator.comparing(Implementation::name).thenComparing(Implementation::sdk));
-        return implementations;
-    }
-
-    /** Java services under services/java (on :sdks:java), and Dockerfile services under runtimes/. */
-    List<Implementation> serviceCatalog() {
-        if (standalone) return RecipeCatalog.list(root.getRootDir().toPath(), "service");
-        Path rootDir = realPath(root.getRootDir().toPath());
-        List<Implementation> implementations = new ArrayList<>(javaImplementations(rootDir, ":services:java", true));
-        implementations.addAll(dockerfileImplementations(rootDir, rootDir.resolve("runtimes"), "dockerfile"));
-        implementations.sort(Comparator.comparing(Implementation::name).thenComparing(Implementation::sdk));
-        return implementations;
-    }
-
     private List<Target> resolve() {
         JsonNode data = recipe.data();
         List<Target> resolved = new ArrayList<>();
@@ -233,17 +158,17 @@ final class RecipeTasks {
         if (!cliOnly && root.hasProperty("nanofaasSdksDir")) {
             for (String list : List.of("functions", "services")) {
                 for (JsonNode item : data.path(list)) {
-                    if (!standalone || !List.of("java", "java-lite").contains(item.path("sdk").asText())) {
+                    if (!List.of("java", "java-lite").contains(item.path("sdk").asText())) {
                         throw fail("-PnanofaasSdksDir requires a standalone Java builder that verifies SDK substitution");
                     }
                 }
             }
         }
         if (!cliOnly && !data.path("functions").isEmpty()) {
-            resolveComponents(data.path("functions"), "functions", "function", standalone ? List.of() : catalog(), images, resolved);
+            resolveComponents(data.path("functions"), "functions", "function", images, resolved);
         }
         if (!cliOnly && !data.path("services").isEmpty()) {
-            resolveComponents(data.path("services"), "services", "service", standalone ? List.of() : serviceCatalog(), images, resolved);
+            resolveComponents(data.path("services"), "services", "service", images, resolved);
         }
         // A CLI build can run alongside clean or tests on a different host from the server.
         root.getGradle().getTaskGraph().whenReady(graph -> {
@@ -277,10 +202,8 @@ final class RecipeTasks {
         return stage || assemble || publish;
     }
 
-    private void resolveComponents(JsonNode components, String list, String kind, List<Implementation> catalog,
+    private void resolveComponents(JsonNode components, String list, String kind,
                                    Set<String> images, List<Target> resolved) {
-        Map<List<String>, Implementation> available = new HashMap<>();
-        catalog.forEach(implementation -> available.put(List.of(implementation.name(), implementation.sdk()), implementation));
         Set<List<String>> declared = new HashSet<>();
         for (int index = 0; index < components.size(); index++) {
             JsonNode component = components.get(index);
@@ -290,42 +213,28 @@ final class RecipeTasks {
             if (!declared.add(List.of(name, sdk))) {
                 throw fail(field + ": " + name + " (" + sdk + ") is already declared");
             }
-            Implementation implementation;
-            if (standalone) {
-                JsonNode pins = root.hasProperty("nanofaasBom")
-                        ? RecipePlatform.sources(root.file(root.property("nanofaasBom")).toPath().getParent()) : null;
-                Path override = root.hasProperty("nanofaasSdksDir") ? root.file(root.property("nanofaasSdksDir")).toPath() : null;
-                var entry = RecipeCatalog.resolve(root.getRootDir().toPath(), component, recipe.source(), kind, pins,
-                        override, root.hasProperty("nanofaasFunctionsDir")
-                                ? root.file(root.property("nanofaasFunctionsDir")).toPath() : null);
-                selected.put(field, entry);
-                implementation = entry.implementation();
-            } else {
-                if (component.has("source") || component.has("sdkSource") || component.has("sdkEntry")) {
-                    throw fail("Explicit component sources require the functions or platform role");
-                }
-                implementation = available.get(List.of(name, sdk));
-            }
-            if (implementation == null) {
-                throw fail(field + ": " + sdk + " implementation of " + name + " is not available");
-            }
+            JsonNode pins = root.hasProperty("nanofaasBom")
+                    ? RecipePlatform.sources(root.file(root.property("nanofaasBom")).toPath().getParent()) : null;
+            Path override = root.hasProperty("nanofaasSdksDir") ? root.file(root.property("nanofaasSdksDir")).toPath() : null;
+            var entry = RecipeCatalog.resolve(root.getRootDir().toPath(), component, recipe.source(), kind, pins,
+                    override, root.hasProperty("nanofaasFunctionsDir")
+                            ? root.file(root.property("nanofaasFunctionsDir")).toPath() : null);
+            selected.put(field, entry);
+            Implementation implementation = entry.implementation();
             boolean java = sdk.equals("java") || sdk.equals("java-lite");
             String mode = java ? component.at("/build/mode").asText() : "container";
             if (!implementation.modes().contains(mode)) {
                 throw fail(field + ".build.mode: " + sdk + " implementation of " + name + " does not support " + mode);
             }
-            // Dockerfile functions copy repository paths (sdks/, runtimes/watchdog); a Dockerfile service is self-contained.
-            Path contextDir = java ? null : standalone || kind.equals("service") ? implementation.directory() : Path.of("");
-            resolved.add(new Target(field, kind, name, sdk, mode,
-                    java && !standalone ? implementation.projectPath() + ":" + taskName(sdk, mode) : null,
+            Path contextDir = java ? null : implementation.directory();
+            resolved.add(new Target(field, kind, name, sdk, mode, null,
                     java ? null : implementation.directory().resolve("Dockerfile"), contextDir,
                     java ? list + "/" + sdk + "/" + name + "/" : null,
-                    image(component, field, images), jvmArgs(component),
-                    !standalone && sdk.equals("java-lite") && mode.equals("jvm") ? mainClass(field, implementation) : null,
+                    image(component, field, images), jvmArgs(component), null,
                     RecipeBuildProperties.effectiveNative(component)));
-            if (standalone && java) {
+            if (java) {
                 RecipeJavaBuilder.validate(resolved.getLast(), implementation.directory());
-                if (resolved.getLast().containerBuilt()) RecipeJavaContainer.validateSdk(selected.get(field));
+                if (resolved.getLast().containerBuilt()) RecipeJavaContainer.validateSdk(entry);
             }
         }
     }
@@ -351,15 +260,6 @@ final class RecipeTasks {
         List<String> values = new ArrayList<>();
         args.forEach(arg -> values.add(arg.asText()));
         return List.copyOf(values);
-    }
-
-    private String mainClass(String field, Implementation implementation) {
-        JavaApplication application = root.project(implementation.projectPath()).getExtensions()
-                .findByType(JavaApplication.class);
-        if (application == null || !application.getMainClass().isPresent()) {
-            throw fail(field + ": " + implementation.projectPath() + " declares no application mainClass");
-        }
-        return application.getMainClass().get();
     }
 
     private String image(JsonNode component, String field, Set<String> images) {
@@ -435,38 +335,11 @@ final class RecipeTasks {
         }
     }
 
-    private static String javaSdkOf(Project project) {
-        Configuration implementation = project.getConfigurations().findByName("implementation");
-        if (implementation == null) {
-            return null;
-        }
-        Set<String> paths = implementation.getDependencies().withType(ProjectDependency.class).stream()
-                .map(ProjectDependency::getPath).collect(Collectors.toSet());
-        return paths.contains(":sdks:java-lite") ? "java-lite" : paths.contains(":sdks:java") ? "java" : null;
-    }
-
     static String taskName(String sdk, String mode) {
         if (mode.equals("native")) {
             return "nativeCompile";
         }
         return sdk.equals("java-lite") ? "installDist" : "bootJar";
-    }
-
-    private static boolean inside(Path rootDir, Path directory) {
-        Path real = realPath(directory);
-        return real != null && real.startsWith(rootDir);
-    }
-
-    private static Path realPath(Path path) {
-        try {
-            return path.toRealPath();
-        } catch (IOException exception) {
-            return null;
-        }
-    }
-
-    private Path relative(Path directory) {
-        return realPath(root.getRootDir().toPath()).relativize(realPath(directory));
     }
 
     private static void printImplementation(Implementation implementation) {

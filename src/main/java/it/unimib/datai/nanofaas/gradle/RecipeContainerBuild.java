@@ -31,28 +31,26 @@ final class RecipeContainerBuild {
     }
 
     /** @param source the report's source node (revision and dirty state), or a null node when Git is unavailable */
-    static List<String> gradleArgs(Path recipeSource, JsonNode data, String projectPath, List<String> modules,
+    static List<String> gradleArgs(Path recipeSource, JsonNode data, List<String> modules,
                                    JsonNode source, Map<String, String> passThrough, boolean useLocalContainerdRepository) {
         Map<String, Map<String, String>> byProject = RecipeBuildProperties.byProject(data);
         List<String> args = new ArrayList<>(List.of("-PnanofaasBuildType=native"));
-        Map<String, String> own = byProject.getOrDefault(projectPath, Map.of());
+        Map<String, String> own = byProject.getOrDefault(RecipeBuildProperties.CONTROL_PLANE, Map.of());
         NATIVE_FLAGS.stream().filter(own::containsKey).forEach(key -> args.add("-P" + key + "=" + own.get(key)));
-        if (projectPath.equals(RecipeBuildProperties.CONTROL_PLANE)) {
-            // A blank selector falls back to the default modules; none is the explicit empty selection.
-            args.add("-PcontrolPlaneModules=" + (modules.isEmpty() ? "none" : String.join(",", modules)));
-            new TreeMap<>(byProject.getOrDefault(RecipeBuildProperties.BUILD_METADATA_PROJECT, Map.of()))
-                    .forEach((key, value) -> args.add("-P" + key + "=" + value));
-            // The build context has no .git: the host's revision and dirty state go in explicitly.
-            if (source != null && source.isObject()) {
-                args.add("-PnanofaasBuildRevision=" + source.get("revision").asText());
-                if (source.path("dirty").isBoolean()) {
-                    args.add("-PnanofaasBuildDirty=" + source.get("dirty").asBoolean());
-                }
+        // A blank selector falls back to the default modules; none is the explicit empty selection.
+        args.add("-PcontrolPlaneModules=" + (modules.isEmpty() ? "none" : String.join(",", modules)));
+        new TreeMap<>(byProject.getOrDefault(RecipeBuildProperties.BUILD_METADATA_PROJECT, Map.of()))
+                .forEach((key, value) -> args.add("-P" + key + "=" + value));
+        // The build context has no .git: the host's revision and dirty state go in explicitly.
+        if (source != null && source.isObject()) {
+            args.add("-PnanofaasBuildRevision=" + source.get("revision").asText());
+            if (source.path("dirty").isBoolean()) {
+                args.add("-PnanofaasBuildDirty=" + source.get("dirty").asBoolean());
             }
-            if (modules.contains(CONTAINERD_MODULE) && useLocalContainerdRepository) {
-                args.add("-PcontainerdMavenLocal=true");
-                args.add("-Dmaven.repo.local=/tmp/containerd-m2");
-            }
+        }
+        if (modules.contains(CONTAINERD_MODULE) && useLocalContainerdRepository) {
+            args.add("-PcontainerdMavenLocal=true");
+            args.add("-Dmaven.repo.local=/tmp/containerd-m2");
         }
         PASS_THROUGH.stream().filter(passThrough::containsKey)
                 .forEach(key -> args.add("-P" + key + "=" + passThrough.get(key)));

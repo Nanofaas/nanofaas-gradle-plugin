@@ -41,7 +41,7 @@ class RecipeContainerBuildTest {
                                native: {optimization: s, gc: G1, maxHeap: 64m}}}
                 """);
 
-        assertThat(RecipeContainerBuild.gradleArgs(RECIPE, data, ":control-plane", List.of("build-metadata"),
+        assertThat(RecipeContainerBuild.gradleArgs(RECIPE, data, List.of("build-metadata"),
                 source(true), Map.of("nativeBuildMemory", "6g"), false)).containsExactly(
                 "-PnanofaasBuildType=native", "-PnativeOptimization=s", "-PnativeGc=G1", "-PnativeMaxHeap=64m",
                 "-PcontrolPlaneModules=build-metadata",
@@ -53,37 +53,25 @@ class RecipeContainerBuildTest {
     @Test
     void emptyModulesSelectNoneAndContainerdGetsItsRepository() throws IOException {
         JsonNode data = data("controlPlane: {modules: [], build: {mode: native, builder: container}}\n");
-        assertThat(RecipeContainerBuild.gradleArgs(RECIPE, data, ":control-plane", List.of(), NullNode.getInstance(),
+        assertThat(RecipeContainerBuild.gradleArgs(RECIPE, data, List.of(), NullNode.getInstance(),
                 Map.of(), false)).containsExactly("-PnanofaasBuildType=native", "-PcontrolPlaneModules=none");
 
         JsonNode containerd = data("""
                 controlPlane: {modules: [containerd-deployment-provider], build: {mode: native, builder: container}}
                 """);
-        assertThat(RecipeContainerBuild.gradleArgs(RECIPE, containerd, ":control-plane",
+        assertThat(RecipeContainerBuild.gradleArgs(RECIPE, containerd,
                 List.of("containerd-deployment-provider"), NullNode.getInstance(), Map.of(), false))
                 .containsExactly("-PnanofaasBuildType=native", "-PcontrolPlaneModules=containerd-deployment-provider");
-        assertThat(RecipeContainerBuild.gradleArgs(RECIPE, containerd, ":control-plane",
+        assertThat(RecipeContainerBuild.gradleArgs(RECIPE, containerd,
                 List.of("containerd-deployment-provider"), NullNode.getInstance(), Map.of(), true))
                 .contains("-PcontainerdMavenLocal=true", "-Dmaven.repo.local=/tmp/containerd-m2");
-    }
-
-    @Test
-    void functionsAndServicesGetOnlyTheirOwnNativeFlags() throws IOException {
-        JsonNode data = data("""
-                controlPlane: {modules: [build-metadata], build: {mode: jvm, variant: jvm}}
-                services: [{name: warm-echo, sdk: java, build: {mode: native, builder: container, native: {optimization: 2}}}]
-                """);
-
-        assertThat(RecipeContainerBuild.gradleArgs(RECIPE, data, ":services:java:warm-echo", List.of("build-metadata"),
-                source(false), Map.of("nativeParallelism", "2"), false)).containsExactly(
-                "-PnanofaasBuildType=native", "-PnativeOptimization=2", "-PnativeParallelism=2");
     }
 
     @Test
     void rejectsArgumentsTheDockerfileWouldSplit() throws IOException {
         JsonNode data = data("controlPlane: {modules: [], build: {mode: native, builder: container}}\n");
 
-        assertThatThrownBy(() -> RecipeContainerBuild.gradleArgs(RECIPE, data, ":control-plane", List.of(),
+        assertThatThrownBy(() -> RecipeContainerBuild.gradleArgs(RECIPE, data, List.of(),
                 NullNode.getInstance(), Map.of("nativeBuildMemory", "6 g"), false))
                 .isInstanceOf(GradleException.class)
                 .hasMessageContaining("-PnativeBuildMemory=6 g")

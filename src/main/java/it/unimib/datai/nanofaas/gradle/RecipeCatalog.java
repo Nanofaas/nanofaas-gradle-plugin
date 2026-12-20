@@ -173,7 +173,7 @@ final class RecipeCatalog {
         if (java && !Files.isRegularFile(directory.resolve("build.gradle"))
                 && !Files.isRegularFile(directory.resolve("build.gradle.kts"))) throw new GradleException("Missing Gradle build");
         if (!java) regular(directory,"Dockerfile");
-        return new RecipeTasks.Implementation(name,sdk,directory,null,java ? List.of("jvm","native") : List.of("container"));
+        return new RecipeTasks.Implementation(name, sdk, directory, java ? List.of("jvm", "native") : List.of("container"));
     }
 
     private static Path implementationDirectory(Entry entry, String sdk) {
