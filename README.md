@@ -7,7 +7,7 @@ conflicts, composes OpenAPI documents, and validates and assembles YAML recipes.
 - Repository: `Nanofaas/nanofaas-gradle-plugin`
 - Plugin ID: `io.github.nanofaas.build`
 - Implementation artifact: `io.github.nanofaas:nanofaas-gradle-plugin`
-- Release: `0.1.13`
+- Release: `0.1.14`
 - Requirements: **Java 25**, **Gradle 9.7.1** (the included wrapper).
 - License: [MIT](LICENSE).
 
@@ -20,7 +20,7 @@ remain unchanged.
 
 ## Apply the plugin
 
-Apply version `0.1.13` from the Gradle Plugin Portal in
+Apply version `0.1.14` from the Gradle Plugin Portal in
 **`settings.gradle`**, before the project includes:
 
 ```groovy
@@ -32,7 +32,7 @@ pluginManagement {
 }
 
 plugins {
-    id 'io.github.nanofaas.build' version '0.1.13'
+    id 'io.github.nanofaas.build' version '0.1.14'
 }
 ```
 
@@ -234,7 +234,7 @@ Validating a recipe and building a JVM artifact need no Docker daemon or GraalVM
 Create `recipes/tutorial.yaml`:
 
 ```yaml
-# yaml-language-server: $schema=https://raw.githubusercontent.com/Nanofaas/nanofaas-gradle-plugin/v0.1.13/src/main/resources/recipes/recipe-v3.schema.json
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Nanofaas/nanofaas-gradle-plugin/v0.1.14/src/main/resources/recipes/recipe-v3.schema.json
 schemaVersion: 3
 name: tutorial
 controlPlane:
@@ -459,6 +459,8 @@ in the recipe. A module object requires an exact `version`.
 when any object is present. `assembleRecipe` always asks `xtask build --verify`
 to run required core and selected-module checks before producing an artifact.
 `assembleRecipeCli` uses the same module selection with `xtask build --cli --verify`.
+Rust CLI builds require a control plane with explicit CLI selectors (Rust commit
+`751a63d74941eafb0ae52899a6d713e1b32be4e6` or later on main).
 To validate Gradle-to-xtask transport against a partial Rust checkout containing
 only `platform/core` and `platform/modules/async-queue`, run this from the plugin
 checkout after providing its path:
@@ -625,8 +627,8 @@ For a release, set `version` in `gradle.properties`, commit and push the changes
 then push a matching version tag:
 
 ```bash
-git tag v0.1.13
-git push origin v0.1.13
+git tag v0.1.14
+git push origin v0.1.14
 ```
 
 The workflow rejects a tag whose version differs from `gradle.properties`, checks
