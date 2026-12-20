@@ -64,11 +64,6 @@ public final class RecipeReader {
 
     /** @param tagOverride value of {@code -PrecipeTag}, or null when absent */
     public Document read(Path file, String tagOverride) {
-        return read(file, tagOverride, false);
-    }
-
-    /** Returns null for a native Rust recipe delegated to the repository's xtask wrapper. */
-    Document read(Path file, String tagOverride, boolean delegateNativeRust) {
         byte[] bytes;
         try {
             bytes = Files.readAllBytes(file);
@@ -76,9 +71,6 @@ public final class RecipeReader {
             throw failure(file, "cannot read recipe (" + exception + ")");
         }
         Object raw = parse(file, bytes);
-        if (delegateNativeRust && raw instanceof Map<?, ?> map && "nanofaas-rust".equals(map.get("kind"))) {
-            return null;
-        }
         JsonNode data = toJson(file, raw, new StringBuilder(), new IdentityHashMap<>());
         if (!data.isObject()) {
             throw failure(file, "(root): recipe must be an object");
