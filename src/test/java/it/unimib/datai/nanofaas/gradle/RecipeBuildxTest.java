@@ -25,7 +25,7 @@ class RecipeBuildxTest {
 
     private JsonNode data(String registry) throws IOException {
         Path file = dir.resolve("recipe.yaml");
-        Files.writeString(file, "schemaVersion: 2\nname: demo\n" + registry
+        Files.writeString(file, "schemaVersion: 3\nname: demo\n" + registry
                 + "controlPlane: {modules: [], build: {mode: jvm}}\n");
         return new RecipeReader().read(file, null).data();
     }

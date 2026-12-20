@@ -22,7 +22,7 @@ class RecipeBuildPropertiesTest {
 
     private JsonNode data(String yaml) throws IOException {
         Path file = dir.resolve("recipe.yaml");
-        Files.writeString(file, "schemaVersion: 2\nname: demo\n" + yaml);
+        Files.writeString(file, "schemaVersion: 3\nname: demo\n" + yaml);
         return new RecipeReader().read(file, null).data();
     }
 

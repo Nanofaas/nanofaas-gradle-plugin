@@ -12,7 +12,7 @@ import java.util.Set;
 /**
  * What a recipe tells the build scripts: per-project extra properties read through project.findProperty
  * (the same names the -P flags use), the control plane's build identity, and each native component's
- * effective native-image options. Pure functions of the validated v2 model.
+ * effective native-image options. Pure functions of the validated v3 model.
  */
 final class RecipeBuildProperties {
 

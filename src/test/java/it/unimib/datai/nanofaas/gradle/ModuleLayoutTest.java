@@ -84,14 +84,14 @@ class ModuleLayoutTest {
     @ValueSource(strings = {FLAT, NESTED})
     void recipesNameTheBackendById(String k8sDir) throws IOException {
         writeFixture(k8sDir);
-        write("recipe.yaml", "schemaVersion: 1\nname: demo\n"
+        write("recipe.yaml", "schemaVersion: 3\nname: demo\n"
                 + "controlPlane: {modules: [sync-queue, k8s-deployment-provider], build: {mode: jvm}}\n");
 
         assertThat(run("printSelection", "validateRecipe", "-Precipe=recipe.yaml").getOutput())
                 .contains("modules=[k8s-deployment-provider, sync-queue]")
                 .contains("Control-plane modules: k8s-deployment-provider, sync-queue");
 
-        write("recipe.yaml", "schemaVersion: 1\nname: demo\n"
+        write("recipe.yaml", "schemaVersion: 3\nname: demo\n"
                 + "controlPlane: {modules: [k8s], build: {mode: jvm}}\n");
         assertThat(fails("validateRecipe", "-Precipe=recipe.yaml"))
                 .contains("controlPlane.modules: Unknown control-plane module(s): [k8s]");

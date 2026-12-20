@@ -34,23 +34,19 @@ import java.util.Map;
 /** Parses a recipe YAML file into a schema-validated, read-only JSON tree. */
 public final class RecipeReader {
 
-    public static final String SCHEMA_RESOURCE = "recipes/recipe-v1.schema.json";
-    public static final String SCHEMA_V2_RESOURCE = "recipes/recipe-v2.schema.json";
+    public static final String SCHEMA_RESOURCE = "recipes/recipe-v3.schema.json";
     static final String LOCAL_TAG = "local";
 
     private static final SchemaRegistry REGISTRY = SchemaRegistry.withDefaultDialect(SpecificationVersion.DRAFT_2020_12,
             builder -> builder.schemaRegistryConfig(SchemaRegistryConfig.builder()
                     .pathType(PathType.LEGACY).locale(Locale.ENGLISH).build()));
-    private static final Map<Integer, Schema> SCHEMAS = Map.of(
-            1, REGISTRY.getSchema(SchemaLocation.of("classpath:" + SCHEMA_RESOURCE)),
-            2, REGISTRY.getSchema(SchemaLocation.of("classpath:" + SCHEMA_V2_RESOURCE)),
-            3, REGISTRY.getSchema(SchemaLocation.of("classpath:recipes/recipe-v3.schema.json")));
-    private static final Schema TAG_SCHEMA = REGISTRY.getSchema(SchemaLocation.of("classpath:" + SCHEMA_V2_RESOURCE + "#/$defs/tag"));
+    private static final Schema SCHEMA = REGISTRY.getSchema(SchemaLocation.of("classpath:" + SCHEMA_RESOURCE));
+    private static final Schema TAG_SCHEMA = REGISTRY.getSchema(SchemaLocation.of("classpath:" + SCHEMA_RESOURCE + "#/$defs/tag"));
 
     /**
-     * @param data validated recipe (v1 normalised to v2); callers must not mutate it
+     * @param data validated recipe; callers must not mutate it
      * @param effectiveTag {@code -PrecipeTag}, else {@code registry.tag}, else {@value #LOCAL_TAG}
-     * @param declaredVersion the file's own schemaVersion (1, 2 or 3)
+     * @param declaredVersion the file's own schemaVersion
      */
     public record Document(Path source, JsonNode data, String sourceSha256, String effectiveTag, int declaredVersion) {
     }
@@ -60,7 +56,7 @@ public final class RecipeReader {
         if (!recipe.data().has("registry")) throw failure(recipe.source(), "-PrecipeRegistry requires a registry");
         ObjectNode data = recipe.data().deepCopy();
         ((ObjectNode) data.get("registry")).put("repository", repository);
-        if (!SCHEMAS.get(data.path("schemaVersion").intValue()).validate(data).isEmpty()) {
+        if (!SCHEMA.validate(data).isEmpty()) {
             throw failure(recipe.source(), "Invalid -PrecipeRegistry");
         }
         return new Document(recipe.source(), data, recipe.sourceSha256(), recipe.effectiveTag(), recipe.declaredVersion());
@@ -88,23 +84,20 @@ public final class RecipeReader {
             throw failure(file, "(root): recipe must be an object");
         }
         JsonNode version = data.path("schemaVersion");
-        Schema schema = version.isIntegralNumber() ? SCHEMAS.get(version.asInt()) : null;
-        if (schema == null) {
-            throw failure(file, "schemaVersion: supported versions are 1, 2 and 3");
+        if (!version.isIntegralNumber() || !version.asText().equals("3")) {
+            throw failure(file, "Only schemaVersion: 3 is supported. Migrate the distribution recipe to v3.");
         }
-        List<String> errors = schema.validate(data).stream()
+        List<String> errors = SCHEMA.validate(data).stream()
                 .map(error -> location(error.getInstanceLocation().toString()) + ": " + error.getMessage())
                 .distinct().sorted().toList();
         if (!errors.isEmpty()) {
             throw failure(file, String.join("\n  ", errors));
         }
-        // A valid v1 document is a v2 document without the v2-only fields: only its version differs.
-        ObjectNode normalised = ((ObjectNode) data).put("schemaVersion", Math.max(2, version.asInt()));
-        normaliseOptimization(normalised.path("controlPlane"));
+        normaliseOptimization(data.path("controlPlane"));
         for (String collection : List.of("functions", "services")) {
-            normalised.path(collection).forEach(RecipeReader::normaliseOptimization);
+            data.path(collection).forEach(RecipeReader::normaliseOptimization);
         }
-        return new Document(file, normalised, sha256(bytes), effectiveTag(file, normalised, tagOverride), version.asInt());
+        return new Document(file, data, sha256(bytes), effectiveTag(file, data, tagOverride), version.asInt());
     }
 
     /** Schema validation has already limited numeric values to 0, 1, 2 or 3, including 3.0/3e0. */

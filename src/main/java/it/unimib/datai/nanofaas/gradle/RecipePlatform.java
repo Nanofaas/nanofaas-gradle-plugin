@@ -136,7 +136,7 @@ final class RecipePlatform {
             Path report = output.resolve(RecipeArtifacts.REPORT);
             RecipeArtifacts.writeReport(report, combined);
             if (publish) {
-                RecipeArtifacts.publish(exec, project.getProviders().gradleProperty("recipeDocker").getOrElse("docker"), report, false);
+                RecipeArtifacts.publish(exec, project.getProviders().gradleProperty("recipeDocker").getOrElse("docker"), report);
             }
         } catch (IOException e) {
             throw new GradleException("Cannot verify platform assembly", e);

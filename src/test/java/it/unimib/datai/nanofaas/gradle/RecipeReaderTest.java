@@ -29,7 +29,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class RecipeReaderTest {
 
     private static final String VALID = """
-            schemaVersion: 1
+            schemaVersion: 3
             name: demo
             registry: {repository: ghcr.io/my-org, tag: "1.0.0"}
             controlPlane:
@@ -56,7 +56,7 @@ class RecipeReaderTest {
     void rejectsJvmOptionsForNative() throws IOException {
         Path file = tempDir.resolve("recipe.yaml");
         Files.writeString(file, """
-                schemaVersion: 1
+                schemaVersion: 3
                 name: demo
                 controlPlane:
                   modules: []
@@ -96,7 +96,7 @@ class RecipeReaderTest {
     @Test
     void usesLocalTagWithoutRegistry() throws IOException {
         Path file = write("""
-                schemaVersion: 1
+                schemaVersion: 3
                 name: demo
                 controlPlane: {modules: [], build: {mode: jvm}}
                 """);
@@ -110,7 +110,7 @@ class RecipeReaderTest {
     @Test
     void rejectsTagOverrideWithoutRegistry() throws IOException {
         Path file = write("""
-                schemaVersion: 1
+                schemaVersion: 3
                 name: demo
                 controlPlane: {modules: [], build: {mode: jvm}}
                 """);
@@ -148,23 +148,23 @@ class RecipeReaderTest {
                 .hasMessageContaining("functions[1].sdk");
     }
 
-    private static final String BASE = "schemaVersion: 1\nname: demo\n";
+    private static final String BASE = "schemaVersion: 3\nname: demo\n";
     private static final String CP = "controlPlane: {modules: [], build: {mode: jvm}}\n";
 
     static Stream<Arguments> invalidRecipes() {
         return Stream.of(
                 Arguments.of("duplicate key", BASE + "name: other\n" + CP, "name"),
-                Arguments.of("unsupported version", "schemaVersion: 4\nname: demo\n" + CP, "supported versions are 1, 2 and 3"),
+                Arguments.of("unsupported version", "schemaVersion: 4\nname: demo\n" + CP, "Only schemaVersion: 3 is supported"),
                 Arguments.of("unknown field", BASE + "nmae: x\n" + CP, "nmae"),
-                Arguments.of("missing name", "schemaVersion: 1\n" + CP, "name"),
+                Arguments.of("missing name", "schemaVersion: 3\n" + CP, "name"),
                 Arguments.of("missing controlPlane", BASE, "controlPlane"),
                 Arguments.of("missing modules", BASE + "controlPlane: {build: {mode: jvm}}\n", "modules"),
                 Arguments.of("control plane without mode", BASE + "controlPlane: {modules: []}\n", "build"),
-                Arguments.of("bad recipe name", "schemaVersion: 1\nname: Demo_1\n" + CP, "name"),
+                Arguments.of("bad recipe name", "schemaVersion: 3\nname: Demo_1\n" + CP, "name"),
                 Arguments.of("non-string key", BASE + "1: x\n" + CP, "key"),
                 Arguments.of("timestamp value", BASE
                         + "controlPlane: {modules: [], build: {mode: jvm}, config: {at: 2024-01-01}}\n", "JSON"),
-                Arguments.of("application tag", "schemaVersion: 1\nname: !!binary aGVsbG8=\n" + CP, "JSON"),
+                Arguments.of("application tag", "schemaVersion: 3\nname: !!binary aGVsbG8=\n" + CP, "JSON"),
                 Arguments.of("multiple documents", BASE + CP + "---\nname: x\n", "document"),
                 Arguments.of("not a mapping", "[1, 2]\n", "object"),
                 Arguments.of("empty file", "", "empty"),
@@ -209,7 +209,7 @@ class RecipeReaderTest {
     @Test
     void rejectsAliasCycles() throws IOException {
         Path file = write("""
-                schemaVersion: 1
+                schemaVersion: 3
                 name: demo
                 controlPlane: {modules: [], build: {mode: jvm}, config: &loop {self: *loop}}
                 """);
@@ -226,8 +226,53 @@ class RecipeReaderTest {
                 .isInstanceOf(GradleException.class).hasMessageContaining(file.toString());
     }
 
-    private static final String V2 = """
-            schemaVersion: 2
+    @ParameterizedTest
+    @ValueSource(ints = {1, 2})
+    void rejectsLegacyRecipes(int version) throws IOException {
+        Path file = write("schemaVersion: " + version + "\nname: original\n" + CP);
+        assertThatThrownBy(() -> new RecipeReader().read(file, null))
+                .hasMessageContaining(file.toString()).hasMessageContaining("Only schemaVersion: 3 is supported");
+    }
+
+    @Test
+    void keepsDeclaredVersionAndDigestOfOriginalBytes() throws Exception {
+        String original = "schemaVersion: 3\nname: original\n" + CP + "# author comment\n";
+        RecipeReader.Document document = new RecipeReader().read(write(original), null);
+
+        assertThat(document.declaredVersion()).isEqualTo(3);
+        assertThat(document.sourceSha256()).isEqualTo(HexFormat.of().formatHex(
+                MessageDigest.getInstance("SHA-256").digest(original.getBytes(StandardCharsets.UTF_8))));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "functions: []", "services: []", "functions: []\nservices: []",
+            "cli: {build: {mode: jvm}}", "cli: {build: {mode: rust}}\n" + CP,
+            "cli: {build: {mode: jvm}}\ncontrolPlane: {modules: [], build: {mode: rust}}",
+            "functions: [{name: f, sdk: python, build: {mode: jvm}}]",
+            "functions: [{name: f, sdk: java, build: {mode: jvm}, source: {git: https://example.org/f, version: 1.0.0}}]",
+            "services: [{name: s, sdk: java, build: {mode: jvm}, sdkSource: {path: ., version: 1.0.0}}]"})
+    void rejectsV3RecipesWithoutWorkWithMismatchedCliOrInvalidComponents(String body) throws IOException {
+        Path file = write(BASE + body);
+
+        assertThatThrownBy(() -> new RecipeReader().read(file, null)).isInstanceOf(GradleException.class)
+                .hasMessageContaining(file.toString()).hasMessageNotContaining("supported versions");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {CP + "cli: {build: {mode: jvm}}", "controlPlane: {modules: [], build: {mode: native}}\ncli: {build: {mode: jvm}}",
+            "controlPlane: {modules: [], build: {mode: rust}}\ncli: {build: {mode: rust}}",
+            "functions: [{name: f, sdk: python, container: {image: f}, source: {path: ../f, version: 1.0.0}}]",
+            "services: [{name: s, sdk: java, build: {mode: jvm}, source: {git: https://example.org/service, rev: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', subdir: s, version: 1.0.0}, sdkSource: {id: fork, path: ../sdk, version: 2.0.0}}]"})
+    void acceptsV3ComponentsAndCliMatchingItsServer(String body) throws IOException {
+        RecipeReader.Document document = new RecipeReader().read(write(BASE + body), null);
+        assertThat(document.declaredVersion()).isEqualTo(3);
+        assertThat(document.data().path("schemaVersion").intValue()).isEqualTo(3);
+    }
+
+    @Test
+    void readsExtendedRecipe() throws IOException {
+        RecipeReader.Document document = new RecipeReader().read(write("""
+            schemaVersion: 3
             name: demo
             controlPlane:
               modules: [build-metadata]
@@ -240,51 +285,9 @@ class RecipeReaderTest {
             services:
               - {name: warm-echo, sdk: java, build: {mode: native, native: {optimization: "3"}}, container: {image: echo}}
               - {name: watchdog, sdk: dockerfile, container: {image: watchdog}}
-            """;
+            """), null);
 
-    @ParameterizedTest
-    @ValueSource(ints = {1, 2})
-    void keepsDeclaredVersionAndDigestOfOriginalBytes(int version) throws Exception {
-        String original = "schemaVersion: " + version + "\nname: original\n" + CP + "# author comment\n";
-        RecipeReader.Document document = new RecipeReader().read(write(original), null);
-
-        assertThat(document.declaredVersion()).isEqualTo(version);
-        assertThat(document.sourceSha256()).isEqualTo(HexFormat.of().formatHex(
-                MessageDigest.getInstance("SHA-256").digest(original.getBytes(StandardCharsets.UTF_8))));
-    }
-
-    private static final String V3_HEADER = "schemaVersion: 3\nname: demo\n";
-
-    @ParameterizedTest
-    @ValueSource(strings = {"", "functions: []", "services: []", "functions: []\nservices: []",
-            "cli: {build: {mode: jvm}}", "cli: {build: {mode: rust}}\n" + CP,
-            "cli: {build: {mode: jvm}}\ncontrolPlane: {modules: [], build: {mode: rust}}",
-            "functions: [{name: f, sdk: python, build: {mode: jvm}}]",
-            "functions: [{name: f, sdk: java, build: {mode: jvm}, source: {git: https://example.org/f, version: 1.0.0}}]",
-            "services: [{name: s, sdk: java, build: {mode: jvm}, sdkSource: {path: ., version: 1.0.0}}]"})
-    void rejectsV3RecipesWithoutWorkWithMismatchedCliOrInvalidComponents(String body) throws IOException {
-        Path file = write(V3_HEADER + body);
-
-        assertThatThrownBy(() -> new RecipeReader().read(file, null)).isInstanceOf(GradleException.class)
-                .hasMessageContaining(file.toString()).hasMessageNotContaining("supported versions");
-    }
-
-    @ParameterizedTest
-    @ValueSource(strings = {CP + "cli: {build: {mode: jvm}}", "controlPlane: {modules: [], build: {mode: native}}\ncli: {build: {mode: jvm}}",
-            "controlPlane: {modules: [], build: {mode: rust}}\ncli: {build: {mode: rust}}",
-            "functions: [{name: f, sdk: python, container: {image: f}, source: {path: ../f, version: 1.0.0}}]",
-            "services: [{name: s, sdk: java, build: {mode: jvm}, source: {git: https://example.org/service, rev: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', subdir: s, version: 1.0.0}, sdkSource: {id: fork, path: ../sdk, version: 2.0.0}}]"})
-    void acceptsV3ComponentsAndCliMatchingItsServer(String body) throws IOException {
-        RecipeReader.Document document = new RecipeReader().read(write(V3_HEADER + body), null);
         assertThat(document.declaredVersion()).isEqualTo(3);
-        assertThat(document.data().path("schemaVersion").intValue()).isEqualTo(3);
-    }
-
-    @Test
-    void readsV2Recipe() throws IOException {
-        RecipeReader.Document document = new RecipeReader().read(write(V2), null);
-
-        assertThat(document.declaredVersion()).isEqualTo(2);
         assertThat(document.data().at("/controlPlane/build/native/gc").asText()).isEqualTo("G1");
         assertThat(document.data().at("/services/1/sdk").asText()).isEqualTo("dockerfile");
     }
@@ -293,7 +296,7 @@ class RecipeReaderTest {
     @ValueSource(strings = {"dev", "release"})
     void acceptsRustBuildProfiles(String profile) throws IOException {
         Path file = write("""
-                schemaVersion: 2
+                schemaVersion: 3
                 name: demo
                 controlPlane: {modules: [], build: {mode: rust, profile: %s}}
                 """.formatted(profile));
@@ -307,7 +310,7 @@ class RecipeReaderTest {
     @Test
     void readsRustControlPlaneWithExactArguments() throws IOException {
         Path file = write("""
-                schemaVersion: 2
+                schemaVersion: 3
                 name: demo
                 controlPlane:
                   modules: []
@@ -330,7 +333,7 @@ class RecipeReaderTest {
     @Test
     void acceptsExplicitRustModuleSourcesAlongsideLegacyIds() throws IOException {
         Path file = write("""
-                schemaVersion: 2
+                schemaVersion: 3
                 name: demo
                 controlPlane:
                   modules:
@@ -352,21 +355,12 @@ class RecipeReaderTest {
         assertThat(modules.get(4).path("registry").asText()).isEqualTo("company");
     }
 
-    @Test
-    void normalisesV1ToTheV2Model() throws IOException {
-        RecipeReader.Document document = new RecipeReader().read(write(VALID), null);
-
-        assertThat(document.declaredVersion()).isEqualTo(1);
-        assertThat(document.data().get("schemaVersion").asInt()).isEqualTo(2);
-        assertThat(document.data().path("services").isMissingNode()).isTrue();
-        assertThat(document.data().at("/functions/1/sdk").asText()).isEqualTo("python");
-    }
 
     @ParameterizedTest
     @ValueSource(strings = {"3", "3.0", "3e0"})
     void normalisesNumericOptimizationOnEveryJavaComponent(String value) throws IOException {
         Path file = write("""
-                schemaVersion: 2
+                schemaVersion: 3
                 name: demo
                 controlPlane: {modules: [build-metadata], build: {mode: native, native: {optimization: %s}}}
                 functions: [{name: word-stats, sdk: java, build: {mode: native, native: {optimization: %s}}}]
@@ -381,14 +375,10 @@ class RecipeReaderTest {
         }
     }
 
-    static Stream<Arguments> invalidV2Recipes() {
-        String head = "schemaVersion: 2\nname: demo\n";
+    static Stream<Arguments> invalidExtendedRecipes() {
+        String head = "schemaVersion: 3\nname: demo\n";
         String cp = "controlPlane: {modules: [], build: {mode: jvm}}\n";
         return Stream.of(
-                Arguments.of("v1 with a v2 field", BASE
-                        + "controlPlane: {modules: [], build: {mode: jvm, variant: x}}\n", "variant"),
-                Arguments.of("v1 with services", BASE + CP
-                        + "services: [{name: watchdog, sdk: dockerfile, container: {image: w}}]\n", "services"),
                 Arguments.of("native options in jvm mode", head
                         + "controlPlane: {modules: [], build: {mode: jvm, native: {gc: G1}}}\n", "native"),
                 Arguments.of("unknown optimization", head
@@ -419,8 +409,6 @@ class RecipeReaderTest {
                         + "controlPlane: {modules: [], build: {mode: jvm, builder: container}}\n", "builder"),
                 Arguments.of("unknown builder", head
                         + "controlPlane: {modules: [], build: {mode: native, builder: cloud}}\n", "builder"),
-                Arguments.of("v1 with platforms", BASE
-                        + "registry: {repository: r.example, tag: t, platforms: [linux/amd64]}\n" + CP, "platforms"),
                 Arguments.of("unknown platform", head
                         + "registry: {repository: r.example, tag: t, platforms: [linux/riscv64]}\n" + cp, "platforms"),
                 Arguments.of("duplicate platform", head
@@ -432,9 +420,7 @@ class RecipeReaderTest {
                 Arguments.of("non-boolean provenance", head
                         + "registry: {repository: r.example, tag: t, platforms: [linux/amd64], provenance: max}\n" + cp,
                         "provenance"),
-                Arguments.of("string version", "schemaVersion: '2'\nname: demo\n" + cp, "supported versions are 1, 2 and 3"),
-                Arguments.of("v1 with rust mode", BASE
-                        + "controlPlane: {modules: [], build: {mode: rust}}\n", "mode"),
+                Arguments.of("string version", "schemaVersion: '3'\nname: demo\n" + cp, "Only schemaVersion: 3 is supported"),
                 Arguments.of("rust with jvm", head
                         + "controlPlane: {modules: [], build: {mode: rust}, jvm: {args: [-Xmx1m]}}\n", "jvm"),
                 Arguments.of("rust with config", head
@@ -480,8 +466,8 @@ class RecipeReaderTest {
     }
 
     @ParameterizedTest(name = "{0}")
-    @MethodSource("invalidV2Recipes")
-    void rejectsInvalidV2Recipes(String description, String yaml, String expected) throws IOException {
+    @MethodSource("invalidExtendedRecipes")
+    void rejectsInvalidExtendedRecipes(String description, String yaml, String expected) throws IOException {
         Path file = write(yaml);
 
         assertThatThrownBy(() -> new RecipeReader().read(file, null))
@@ -490,18 +476,9 @@ class RecipeReaderTest {
     }
 
     @Test
-    void v2SchemaConformsToBundledDraft202012Metaschema() throws IOException {
-        SchemaRegistry registry = SchemaRegistry.withDefaultDialect(SpecificationVersion.DRAFT_2020_12);
-        Schema metaschema = registry.getSchema(SchemaLocation.of(SpecificationVersion.DRAFT_2020_12.getDialectId()));
-        try (var schema = getClass().getClassLoader().getResourceAsStream(RecipeReader.SCHEMA_V2_RESOURCE)) {
-            assertThat(metaschema.validate(new ObjectMapper().readTree(schema))).isEmpty();
-        }
-    }
-
-    @Test
     void acceptsTheContainerBuilderOnNativeComponents() throws IOException {
         Path file = write("""
-                schemaVersion: 2
+                schemaVersion: 3
                 name: demo
                 controlPlane: {modules: [], build: {mode: native, builder: container}}
                 functions: [{name: word-stats, sdk: java, build: {mode: native, builder: host}}]
@@ -517,7 +494,7 @@ class RecipeReaderTest {
     @Test
     void acceptsPlatformsAndProvenance() throws IOException {
         Path file = write("""
-                schemaVersion: 2
+                schemaVersion: 3
                 name: demo
                 registry: {repository: ghcr.io/my-org, tag: "1.0.0", platforms: [linux/amd64, linux/arm64], provenance: true}
                 controlPlane: {modules: [], build: {mode: jvm}}
@@ -528,7 +505,7 @@ class RecipeReaderTest {
         assertThat(data.at("/registry/platforms").toString()).isEqualTo("[\"linux/amd64\",\"linux/arm64\"]");
         assertThat(data.at("/registry/provenance").asBoolean()).isTrue();
         Path withoutProvenance = write("""
-                schemaVersion: 2
+                schemaVersion: 3
                 name: demo
                 registry: {repository: ghcr.io/my-org, tag: "1.0.0", platforms: [linux/arm64], provenance: false}
                 controlPlane: {modules: [], build: {mode: jvm}}

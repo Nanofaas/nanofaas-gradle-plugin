@@ -24,7 +24,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class RecipePluginTest {
 
-    private static final String HEADER = "schemaVersion: 1\nname: demo\n";
+    private static final String HEADER = "schemaVersion: 3\nname: demo\n";
 
     // TestKit runs fake Docker and Cargo with an isolated PATH.
     private static final String SCRIPT_HEADER = """
@@ -200,7 +200,7 @@ class RecipePluginTest {
 
     @Test
     void assemblesCliWithoutTouchingFullRecipeOutputsAndReportsModulesAndSize() throws IOException {
-        recipe(V2_HEADER + "controlPlane: {modules: [], build: {mode: jvm}}\n");
+        recipe(HEADER + "controlPlane: {modules: [], build: {mode: jvm}}\n");
 
         run("assembleRecipeCli", "-Precipe=recipe.yaml");
 
@@ -217,19 +217,18 @@ class RecipePluginTest {
 
     @Test
     void cliOnlyAssemblyAcceptsHostNativeRecipeComponentsWithoutBuildingThem() throws IOException {
-        recipe(V2_HEADER + "controlPlane: {modules: [], build: {mode: jvm}}\n"
+        recipe(HEADER + "controlPlane: {modules: [], build: {mode: jvm}}\n"
                 + "functions: [{name: word-stats, sdk: java, build: {mode: native}, container: {image: ws}}]\n");
 
         BuildResult result = run("clean", "assembleRecipeCli", "-Precipe=recipe.yaml", "-Dos.name=Mac OS X");
         assertThat(fails("validateRecipe", "-Precipe=recipe.yaml", "-Dos.name=Mac OS X"))
-                .contains("a native image needs a Linux host");
+                .contains("platform");
 
         assertThat(result.getOutput()).contains("BUILD SUCCESSFUL");
         assertThat(projectDir.resolve("markers")).doesNotExist();
         assertThat(projectDir.resolve("build/recipe-cli/demo/nanofaas-cli.zip")).hasContent("cli");
     }
 
-    private static final String V3_HEADER = "schemaVersion: 3\nname: demo\n";
 
     @Test
     void functionsRoleValidatesARecipeWithoutServer() throws Exception {
@@ -305,7 +304,7 @@ class RecipePluginTest {
         write("bom.yaml", "schemaVersion: 1\nversion: 0.1.0\npluginVersion: "
                 + System.getProperty("nanofaas.test.pluginVersion") + "\nprofiles: {}\nimages: {}\nsources:\n  functions: {git: 'file:///missing', rev: '"
                 + "f".repeat(40) + "', version: '1.0.0'}\n");
-        recipe(V3_HEADER + "services: [{name: worker, sdk: dockerfile, container: {image: worker}}]\n");
+        recipe(HEADER + "services: [{name: worker, sdk: dockerfile, container: {image: worker}}]\n");
         var result = runner("validateRecipe", "-PnanofaasRole=functions", "-Precipe=recipe.yaml",
                 "-PnanofaasFunctionsDir=.", "-PnanofaasBom=bom.yaml")
                 .withEnvironment(Map.of("PATH", System.getenv("PATH"))).build();
@@ -314,7 +313,7 @@ class RecipePluginTest {
 
     @Test
     void v3NeverSubstitutesACachedDigestForMissingPushEvidence() throws IOException {
-        recipe(PUBLISH_CP_ONLY.replace(HEADER, V3_HEADER));
+        recipe(PUBLISH_CP_ONLY);
         Files.writeString(projectDir.resolve("no-digest"), "");
         Files.writeString(projectDir.resolve("repo-digests"), "[\"registry.example:5000/team/control-plane@sha256:"
                 + "d".repeat(64) + "\"]\n");
@@ -335,7 +334,7 @@ class RecipePluginTest {
     @Test
     void cliOnlyResolvesModulesWithoutRequiringFunctionOrServerBuildTasks() throws IOException {
         write("platform/control-plane/build.gradle", "");
-        recipe(V3_HEADER + CP_JVM + "functions: [{name: absent, sdk: java, build: {mode: jvm}}]\n");
+        recipe(HEADER + CP_JVM + "functions: [{name: absent, sdk: java, build: {mode: jvm}}]\n");
         run("clean", ":assembleRecipeCli", "-PnanofaasRole=java", "-Precipe=recipe.yaml");
         assertThat(projectDir.resolve("build/recipe-cli/demo/nanofaas-cli.zip")).hasContent("cli");
     }
@@ -343,7 +342,7 @@ class RecipePluginTest {
     @Test
     void platformSettingsAcceptServerRecipesWithoutAnyJavaProjects() throws IOException {
         write("settings.gradle", "plugins { id 'io.github.nanofaas.build' }\n");
-        recipe(V3_HEADER + "controlPlane: {modules: [external], build: {mode: jvm}}\n"
+        recipe(HEADER + "controlPlane: {modules: [external], build: {mode: jvm}}\n"
                 + "cli: {build: {mode: jvm}}\n");
         assertThat(run("tasks", "--all", "-PnanofaasRole=platform", "-Precipe=recipe.yaml").getOutput())
                 .contains("assembleRecipeCli", "assembleRecipe", "validateRecipe");
@@ -370,7 +369,7 @@ class RecipePluginTest {
 
     @Test
     void fullAssemblyIncludesOptInCliArtifactAndSize() throws IOException {
-        recipe(V2_HEADER + "controlPlane: {modules: [], build: {mode: jvm}}\ncli: {build: {mode: jvm}}\n");
+        recipe(HEADER + "controlPlane: {modules: [], build: {mode: jvm}}\ncli: {build: {mode: jvm}}\n");
 
         run("assembleRecipe", "-Precipe=recipe.yaml");
 
@@ -414,7 +413,6 @@ class RecipePluginTest {
     void previewsTwoSdksOfTheSameFunctionWithoutBuilding() throws IOException {
         recipe(HEADER + """
                 registry: {repository: registry.example:5000/team, tag: "1.0.0"}
-                controlPlane: {modules: [], build: {mode: jvm}, container: {image: control-plane}}
                 functions:
                   - {name: word-stats, sdk: java-lite, build: {mode: native}, container: {image: ws-lite}}
                   - {name: word-stats, sdk: python, container: {image: ws-python}}
@@ -424,9 +422,6 @@ class RecipePluginTest {
 
         assertThat(result.getOutput())
                 .contains("Tag: 1.0.1")
-                .contains("Control-plane modules: (core only)")
-                .containsSubsequence("control-plane", "java", "jvm", ":control-plane:bootJar",
-                        "control-plane/", "registry.example:5000/team/control-plane:1.0.1")
                 .containsSubsequence("word-stats", "java-lite", "native", ":functions:java:word-stats-lite:nativeCompile",
                         "functions/java-lite/word-stats/", "registry.example:5000/team/ws-lite:1.0.1")
                 .containsSubsequence("word-stats", "python", "container", "functions/python/word-stats/Dockerfile",
@@ -448,7 +443,7 @@ class RecipePluginTest {
 
     @Test
     void rejectsMissingImplementation() throws IOException {
-        recipe(HEADER + CP_JVM + "functions: [{name: figlet, sdk: python, container: {image: figlet}}]\n");
+        recipe(HEADER + "functions: [{name: figlet, sdk: python, container: {image: figlet}}]\n");
 
         assertThat(fails("validateRecipe", "-Precipe=recipe.yaml"))
                 .contains("recipe.yaml: functions[0]: python implementation of figlet is not available");
@@ -456,7 +451,7 @@ class RecipePluginTest {
 
     @Test
     void rejectsUnavailableMode() throws IOException {
-        recipe(HEADER + CP_JVM + "functions: [{name: jvm-only, sdk: java, build: {mode: native}}]\n");
+        recipe(HEADER + "functions: [{name: jvm-only, sdk: java, build: {mode: native}}]\n");
 
         assertThat(fails("validateRecipe", "-Precipe=recipe.yaml"))
                 .contains("functions[0].build.mode: java implementation of jvm-only does not support native");
@@ -464,7 +459,7 @@ class RecipePluginTest {
 
     @Test
     void rejectsDuplicateImplementationAndImage() throws IOException {
-        recipe(HEADER + CP_JVM + """
+        recipe(HEADER + """
                 functions:
                   - {name: word-stats, sdk: python, container: {image: ws}}
                   - {name: word-stats, sdk: python, container: {image: other}}
@@ -472,7 +467,7 @@ class RecipePluginTest {
         assertThat(fails("validateRecipe", "-Precipe=recipe.yaml"))
                 .contains("functions[1]: word-stats (python) is already declared");
 
-        recipe(HEADER + CP_JVM + """
+        recipe(HEADER + """
                 functions:
                   - {name: word-stats, sdk: python, container: {image: ws}}
                   - {name: qr-code, sdk: go, container: {image: ws}}
@@ -485,7 +480,7 @@ class RecipePluginTest {
     void rejectsSourcesOutsideTheRepository() throws IOException {
         Files.writeString(outsideDir.resolve("Dockerfile"), "FROM scratch\n");
         Files.createSymbolicLink(projectDir.resolve("functions/python/escape"), outsideDir);
-        recipe(HEADER + CP_JVM + "functions: [{name: escape, sdk: python, container: {image: escape}}]\n");
+        recipe(HEADER + "functions: [{name: escape, sdk: python, container: {image: escape}}]\n");
 
         assertThat(fails("validateRecipe", "-Precipe=recipe.yaml"))
                 .contains("functions[0]: python implementation of escape is not available");
@@ -539,16 +534,15 @@ class RecipePluginTest {
     }
 
     @Test
-    void nativeFunctionKeepsJvmControlPlane() throws IOException {
-        recipe(HEADER + CP_JVM + "functions: [{name: word-stats, sdk: java, build: {mode: native}}]\n");
+    void nativeFunctionDoesNotRequestNativeControlPlane() throws IOException {
+        recipe(HEADER + "functions: [{name: word-stats, sdk: java, build: {mode: native}}]\n");
 
         assertThat(run("printNative", "-Precipe=recipe.yaml").getOutput()).contains("native=false");
     }
 
     @Test
-    void nativeControlPlaneWithJvmFunction() throws IOException {
-        recipe(HEADER + "controlPlane: {modules: [], build: {mode: native}}\n"
-                + "functions: [{name: word-stats, sdk: java, build: {mode: jvm}}]\n");
+    void nativeControlPlaneRequestsNativeBuild() throws IOException {
+        recipe(HEADER + "controlPlane: {modules: [], build: {mode: native}}\n");
 
         assertThat(run("printNative", "-Precipe=recipe.yaml").getOutput()).contains("native=true");
     }
@@ -575,29 +569,29 @@ class RecipePluginTest {
         assertThat(run("printNative").getOutput()).contains("native=false");
     }
 
-    private static final String V2_HEADER = "schemaVersion: 2\nname: demo\n";
 
     @Test
     void recipeNativeOptionsReachEachProject() throws IOException {
         writeModule("build-metadata", "");
-        recipe(V2_HEADER + """
+        recipe(HEADER + """
                 controlPlane: {modules: [build-metadata], build: {mode: native, variant: native-os, native: {optimization: s}}}
-                functions: [{name: word-stats, sdk: java, build: {mode: native, native: {gc: G1}}}]
                 """);
 
         String output = run("printRecipeProps", "-Precipe=recipe.yaml").getOutput();
 
         assertThat(output)
                 .contains("props :control-plane nativeOptimization=s nativeGc=null")
-                .contains("props :functions:java:word-stats nativeOptimization=null nativeGc=G1")
                 .contains("props :control-plane-modules:build-metadata nativeOptimization=null nativeGc=null"
-                        + " nativeMonitoring=null nanofaasBuildVariant=native-os nanofaasBuildOptimization=s")
+                        + " nativeMonitoring=null nanofaasBuildVariant=native-os nanofaasBuildOptimization=s");
+        recipe(HEADER + "functions: [{name: word-stats, sdk: java, build: {mode: native, native: {gc: G1}}}]\n");
+        assertThat(run("printRecipeProps", "-Precipe=recipe.yaml").getOutput())
+                .contains("props :functions:java:word-stats nativeOptimization=null nativeGc=G1")
                 .contains("props :functions:java:word-stats-lite nativeOptimization=null");
     }
 
     @Test
     void recipeOwnedFlagsAreRejectedAndBuilderFlagsAccepted() throws IOException {
-        recipe(V2_HEADER + CP_JVM);
+        recipe(HEADER + CP_JVM);
 
         assertThat(fails("printRecipeProps", "-Precipe=recipe.yaml", "-PnativeOptimization=s"))
                 .contains("-PnativeOptimization cannot be combined with -Precipe");
@@ -607,7 +601,7 @@ class RecipePluginTest {
 
     @Test
     void aNativeControlPlaneHandsItsConfigurationToSpringAot() throws IOException {
-        recipe(V2_HEADER + """
+        recipe(HEADER + """
                 controlPlane:
                   modules: []
                   build: {mode: native}
@@ -626,7 +620,7 @@ class RecipePluginTest {
     @Test
     void theAotConfigurationSurvivesACleanInTheSameInvocation() throws IOException {
         // The file is written at settings time, and processAot reads it long after: `clean` runs in between.
-        recipe(V2_HEADER + "controlPlane: {modules: [], build: {mode: native}, config: {nanofaas: {metrics: {profile: soak}}}}\n");
+        recipe(HEADER + "controlPlane: {modules: [], build: {mode: native}, config: {nanofaas: {metrics: {profile: soak}}}}\n");
 
         String output = run("clean", "printRecipeProps", "-Precipe=recipe.yaml").getOutput();
 
@@ -637,18 +631,18 @@ class RecipePluginTest {
 
     @Test
     void onlyANativeControlPlaneWithAConfigurationGetsAnAotConfiguration() throws IOException {
-        recipe(V2_HEADER + "controlPlane: {modules: [], build: {mode: jvm}, config: {nanofaas: {metrics: {profile: basic}}}}\n");
+        recipe(HEADER + "controlPlane: {modules: [], build: {mode: jvm}, config: {nanofaas: {metrics: {profile: basic}}}}\n");
         assertThat(run("printRecipeProps", "-Precipe=recipe.yaml").getOutput()).contains("nanofaasAotConfig=null")
                 .doesNotContain("recipe-aot");
 
-        recipe(V2_HEADER + "controlPlane: {modules: [], build: {mode: native}}\n");
+        recipe(HEADER + "controlPlane: {modules: [], build: {mode: native}}\n");
         assertThat(run("printRecipeProps", "-Precipe=recipe.yaml").getOutput()).doesNotContain("recipe-aot");
         assertThat(projectDir.resolve(".gradle/recipe-aot")).doesNotExist();
     }
 
     @Test
     void theAotConfigurationFlagBelongsToTheRecipe() throws IOException {
-        recipe(V2_HEADER + CP_JVM);
+        recipe(HEADER + CP_JVM);
 
         assertThat(fails("printRecipeProps", "-Precipe=recipe.yaml", "-PnanofaasAotConfig=aot.yaml"))
                 .contains("-PnanofaasAotConfig cannot be combined with -Precipe").contains("controlPlane.config");
@@ -656,7 +650,7 @@ class RecipePluginTest {
 
     @Test
     void buildIdentityWithoutBuildMetadataFailsBeforeBuilding() throws IOException {
-        recipe(V2_HEADER + "controlPlane: {modules: [], build: {mode: jvm, variant: jvm}}\n");
+        recipe(HEADER + "controlPlane: {modules: [], build: {mode: jvm, variant: jvm}}\n");
 
         assertThat(fails("assembleRecipe", "-Precipe=recipe.yaml", docker()))
                 .contains("controlPlane.build.variant requires the build-metadata module");
@@ -681,7 +675,7 @@ class RecipePluginTest {
                     }
                 }
                 """, java.nio.file.StandardOpenOption.APPEND);
-        recipe(V2_HEADER + CP_JVM + """
+        recipe(HEADER + """
                 services: [{name: warm-echo, sdk: java, build: {mode: native}}]
                 """);
 
@@ -696,7 +690,7 @@ class RecipePluginTest {
 
     @Test
     void servicesAndBashBuildWithTheirOwnContexts() throws IOException {
-        recipe(V2_HEADER + CP_JVM + """
+        recipe(HEADER + """
                 functions: [{name: word-stats, sdk: bash, container: {image: ws-bash}}]
                 services:
                   - {name: warm-echo, sdk: java, build: {mode: native, native: {optimization: s}}, container: {image: echo}}
@@ -705,6 +699,7 @@ class RecipePluginTest {
 
         BuildResult result = run("assembleRecipe", "-Precipe=recipe.yaml", docker());
 
+        assertThat(report().at("/components/1/kind").asText()).isEqualTo("service");
         assertThat(result.task(":services:java:warm-echo:nativeCompile").getOutcome()).isEqualTo(TaskOutcome.SUCCESS);
         Path root = projectDir.toRealPath();
         assertThat(projectDir.resolve("build/recipes/demo/services/java/warm-echo/application")).isExecutable();
@@ -724,7 +719,7 @@ class RecipePluginTest {
         Path dockerfile = projectDir.resolve("functions/rust/word-stats/Dockerfile");
         Files.move(dockerfile, shared);
         Files.createSymbolicLink(dockerfile, Path.of("../shared/Dockerfile"));
-        recipe(V2_HEADER + CP_JVM + "functions: [{name: word-stats, sdk: rust, container: {image: ws-rust}}]\n");
+        recipe(HEADER + "functions: [{name: word-stats, sdk: rust, container: {image: ws-rust}}]\n");
 
         run("assembleRecipe", "-Precipe=recipe.yaml", docker());
 
@@ -735,7 +730,7 @@ class RecipePluginTest {
 
     @Test
     void rustFunctionsBuildFromTheRepositoryRoot() throws IOException {
-        recipe(V2_HEADER + CP_JVM + """
+        recipe(HEADER + """
                 functions: [{name: word-stats, sdk: rust, container: {image: ws-rust}}]
                 """);
 
@@ -749,7 +744,7 @@ class RecipePluginTest {
 
     @Test
     void previewShowsServices() throws IOException {
-        recipe(V2_HEADER + CP_JVM + "services: [{name: watchdog, sdk: dockerfile, container: {image: watchdog}}]\n");
+        recipe(HEADER + "services: [{name: watchdog, sdk: dockerfile, container: {image: watchdog}}]\n");
 
         assertThat(run("validateRecipe", "-Precipe=recipe.yaml").getOutput())
                 .containsSubsequence("watchdog", "dockerfile", "container",
@@ -758,11 +753,11 @@ class RecipePluginTest {
 
     @Test
     void rejectsUnknownServiceAndImagesSharedAcrossKinds() throws IOException {
-        recipe(V2_HEADER + CP_JVM + "services: [{name: echo-server, sdk: dockerfile, container: {image: x}}]\n");
+        recipe(HEADER + "services: [{name: echo-server, sdk: dockerfile, container: {image: x}}]\n");
         assertThat(fails("validateRecipe", "-Precipe=recipe.yaml"))
                 .contains("services[0]: dockerfile implementation of echo-server is not available");
 
-        recipe(V2_HEADER + CP_JVM + """
+        recipe(HEADER + """
                 functions: [{name: word-stats, sdk: bash, container: {image: shared}}]
                 services: [{name: watchdog, sdk: dockerfile, container: {image: shared}}]
                 """);
@@ -976,13 +971,12 @@ class RecipePluginTest {
     @Test
     void reportRecordsKindsIdentityNativeOptionsAndImageIds() throws IOException {
         writeModule("build-metadata", "");
-        recipe(V2_HEADER + """
+        recipe(HEADER + """
                 registry: {repository: registry.example:5000/team, tag: "1.0.0"}
                 controlPlane:
                   modules: [build-metadata]
                   build: {mode: native, variant: native-o3-g1, native: {optimization: 3.0, gc: G1, monitoring: [jvmstat], maxHeap: 64m}}
                   container: {image: control-plane}
-                services: [{name: watchdog, sdk: dockerfile, container: {image: watchdog}}]
                 """);
 
         run("assembleRecipe", "-Precipe=recipe.yaml", docker());
@@ -990,13 +984,12 @@ class RecipePluginTest {
         JsonNode report = report();
         JsonNode controlPlane = report.get("components").get(0);
         assertThat(report.get("schemaVersion").asInt()).isEqualTo(2);
-        assertThat(report.at("/recipe/schemaVersion").asInt()).isEqualTo(2);
+        assertThat(report.at("/recipe/schemaVersion").asInt()).isEqualTo(3);
         assertThat(controlPlane.get("kind").asText()).isEqualTo("control-plane");
         assertThat(controlPlane.get("variant").asText()).isEqualTo("native-o3-g1");
         assertThat(controlPlane.get("optimization").asText()).isEqualTo("3");
         assertThat(controlPlane.get("native").toString())
                 .isEqualTo("{\"optimization\":\"3\",\"gc\":\"G1\",\"monitoring\":[\"jvmstat\",\"jfr\"],\"builder\":\"host\",\"maxHeap\":\"64m\"}");
-        assertThat(report.get("components").get(1).get("kind").asText()).isEqualTo("service");
         String reference = "registry.example:5000/team/control-plane:1.0.0";
         assertThat(image(report, reference).get("id").asText()).isEqualTo(imageIdOf(reference));
         assertThat(dockerCalls()).contains(List.of("image", "inspect", "--format", "{{.Id}}", reference));
@@ -1006,7 +999,7 @@ class RecipePluginTest {
     void legacyRustRecipeRequiresExplicitCheckoutEvenWithSibling() throws IOException {
         Path sibling = Files.move(rustCargo().getParent(), projectDir.resolve("nanofaas-rust"));
         write("host/settings.gradle", "plugins { id 'io.github.nanofaas.build' }\n");
-        write("host/recipe.yaml", V2_HEADER + "controlPlane: {modules: [], build: {mode: rust}}\n");
+        write("host/recipe.yaml", HEADER + "controlPlane: {modules: [], build: {mode: rust}}\n");
         GradleRunner host = runner("validateRecipe", "-Precipe=recipe.yaml")
                 .withProjectDir(projectDir.resolve("host").toFile())
                 .withEnvironment(Map.of("CARGO", sibling.resolve("cargo").toString()));
@@ -1021,7 +1014,7 @@ class RecipePluginTest {
 
     @Test
     void blankRustOverrideCannotSelectTheHostProject() throws IOException {
-        recipe(V2_HEADER + "controlPlane: {modules: [], build: {mode: rust}}\n");
+        recipe(HEADER + "controlPlane: {modules: [], build: {mode: rust}}\n");
         write("xtask/Cargo.toml", "");
         write("Cargo.toml", "[workspace.package]\nversion = \"0.1.0\"\n");
         Path cargo = rustCargo();
@@ -1044,12 +1037,10 @@ class RecipePluginTest {
     }
 
     @Test
-    void validatesMixedRustImageRecipeOnMacOs() throws IOException {
-        recipe(V2_HEADER + """
+    void validatesRustImageRecipeOnMacOs() throws IOException {
+        recipe(HEADER + """
                 registry: {repository: registry.example/team, tag: rust, platforms: [linux/amd64, linux/arm64]}
                 controlPlane: {modules: [], build: {mode: rust}, container: {image: control-plane}}
-                functions:
-                  - {name: word-stats, sdk: java, build: {mode: jvm}, container: {image: word-stats}}
                 """);
         Path cargo = rustCargo();
         BuildResult result = runner("validateRecipe", "-Precipe=recipe.yaml", "-PnanofaasRustDir=rust-checkout",
@@ -1066,11 +1057,9 @@ class RecipePluginTest {
 
     @Test
     void rustImagePackagingRequiresLinuxBeforeAnyTaskRuns() throws IOException {
-        recipe(V2_HEADER + """
+        recipe(HEADER + """
                 registry: {repository: registry.example/team, tag: rust}
                 controlPlane: {modules: [], build: {mode: rust}, container: {image: control-plane}}
-                functions:
-                  - {name: word-stats, sdk: java, build: {mode: jvm}, container: {image: word-stats}}
                 """);
         Path cargo = rustCargo();
         for (String task : List.of("stageRecipe", "assembleRecipe", "publishRecipe")) {
@@ -1091,8 +1080,8 @@ class RecipePluginTest {
     }
 
     @Test
-    void publishesRustControlPlaneAndOriginalJavaFunction() throws IOException {
-        recipe(V2_HEADER + """
+    void publishesRustControlPlane() throws IOException {
+        recipe(HEADER + """
                 registry: {repository: registry.example:5000/team, tag: rust}
                 controlPlane:
                   modules:
@@ -1102,14 +1091,9 @@ class RecipePluginTest {
                   build: {mode: rust, profile: dev}
                   container: {image: control-plane}
                   args: ["--listen", "0.0.0.0:9090", "--management-listen=0.0.0.0:9091"]
-                functions:
-                  - name: word-stats
-                    sdk: java
-                    build: {mode: jvm}
-                    container: {image: word-stats}
                 """);
-        Path cargo = rustCargo();
-        runner("publishRecipe", "-Precipe=recipe.yaml", "-PnanofaasRustDir=rust-checkout", docker())
+        Path cargo = rustCargoAtRoot();
+        runner("publishRecipe", "-Precipe=recipe.yaml", "-PnanofaasRole=rust", docker())
                 .withEnvironment(Map.of("CARGO", cargo.toString())).build();
 
         JsonNode distribution = report();
@@ -1124,26 +1108,24 @@ class RecipePluginTest {
         assertThat(controlPlane.at("/image/digest").asText()).matches("sha256:[0-9a-f]{64}");
         assertThat(controlPlane.at("/image/status").asText()).isEqualTo("published");
         assertThat(projectDir.resolve("markers/control-plane-bootJar")).doesNotExist();
-        assertThat(projectDir.resolve("markers/word-stats-bootJar")).exists();
         Path staged = projectDir.resolve("build/recipes/demo/control-plane");
         assertThat(staged.resolve("Dockerfile"))
                 .content().contains("CMD [\"--listen\",\"0.0.0.0:9090\",\"--management-listen=0.0.0.0:9091\"]");
         assertThat(staged.resolve("rootfs/bin/nanofaas")).isExecutable();
-        assertThat(dockerCalls()).contains(List.of("push", reference),
-                List.of("push", "registry.example:5000/team/word-stats:rust"));
-        assertThat(projectDir.resolve("rust-checkout/cargo.log")).content()
+        assertThat(dockerCalls()).contains(List.of("push", reference));
+        assertThat(projectDir.resolve("cargo.log")).content()
                 .contains("run -p xtask --locked -- modules validate --module-sources-file")
                 .contains("run -p xtask --locked -- build --module-sources-file")
                 .contains("--profile dev --output")
                 .contains("--verify");
         String selection = "[\"rust-only\",\"alpha\",{\"id\":\"git-addon\",\"git\":\"ssh://git@example.org/addon.git\",\"rev\":\"0123456789012345678901234567890123456789\",\"version\":\"1.4.0\"}]";
-        assertThat(Files.readAllLines(projectDir.resolve("rust-checkout/module-sources.log")))
+        assertThat(Files.readAllLines(projectDir.resolve("module-sources.log")))
                 .containsExactly(selection, selection);
     }
 
     @Test
     void assemblesRustCoreWithoutDockerAndRejectsBadBinaryDigest() throws IOException {
-        recipe(V2_HEADER + """
+        recipe(HEADER + """
                 controlPlane: {modules: [], build: {mode: rust}}
                 """);
         Path cargo = rustCargo();
@@ -1209,7 +1191,7 @@ class RecipePluginTest {
     }
 
     private void assertExternalManifestRejected(String mutation) throws IOException {
-        recipe(V2_HEADER + """
+        recipe(HEADER + """
                 controlPlane:
                   modules:
                     - rust-only
@@ -1227,12 +1209,12 @@ class RecipePluginTest {
     @Test
     void rustBuildxUsesTheStagedHostBinary() throws IOException {
         String platform = RecipeBuildx.hostPlatform(System.getProperty("os.arch"));
-        recipe(V2_HEADER + ("""
+        recipe(HEADER + ("""
                 registry: {repository: registry.example:5000/team, tag: rust, platforms: [%s]}
                 controlPlane: {modules: [], build: {mode: rust}, container: {image: control-plane}}
                 """).formatted(platform));
-        Path cargo = rustCargo();
-        runner("publishRecipe", "-Precipe=recipe.yaml", "-PnanofaasRustDir=rust-checkout", docker())
+        Path cargo = rustCargoAtRoot();
+        runner("publishRecipe", "-Precipe=recipe.yaml", "-PnanofaasRole=rust", docker())
                 .withEnvironment(Map.of("CARGO", cargo.toString())).build();
 
         JsonNode image = report().at("/components/0/image");
@@ -1245,12 +1227,20 @@ class RecipePluginTest {
                 .contains(projectDir.resolve("build/recipes/demo/control-plane/Dockerfile").toString()));
 
         String foreign = "linux/amd64".equals(platform) ? "linux/arm64" : "linux/amd64";
-        recipe(V2_HEADER + ("""
+        recipe(HEADER + ("""
                 registry: {repository: registry.example:5000/team, tag: rust, platforms: [%s]}
                 controlPlane: {modules: [], build: {mode: rust}, container: {image: control-plane}}
                 """).formatted(foreign));
-        assertThat(fails("publishRecipe", "-Precipe=recipe.yaml", "-PnanofaasRustDir=rust-checkout", docker()))
+        assertThat(fails("publishRecipe", "-Precipe=recipe.yaml", "-PnanofaasRole=rust", docker()))
                 .contains("registry.platforms must identify that single platform");
+    }
+
+    private Path rustCargoAtRoot() throws IOException {
+        Path cargo = rustCargo();
+        for (String item : List.of("Cargo.toml", "xtask", "scripts")) {
+            Files.move(cargo.resolveSibling(item), projectDir.resolve(item));
+        }
+        return cargo;
     }
 
     private Path rustCargo() throws IOException {
@@ -1339,12 +1329,12 @@ class RecipePluginTest {
     }
 
     @Test
-    void v1RecipeReportsAdditiveFieldsOnly() throws IOException {
-        recipe(FULL_RECIPE);
+    void recipeReportsAdditiveFieldsOnly() throws IOException {
+        recipe(SERVER_RECIPE);
 
         run("assembleRecipe", "-Precipe=recipe.yaml", "-PrecipeTag=2.0.0", docker());
 
-        assertThat(report().at("/recipe/schemaVersion").asInt()).isEqualTo(1);
+        assertThat(report().at("/recipe/schemaVersion").asInt()).isEqualTo(3);
         JsonNode component = report().get("components").get(0);
         assertThat(component.get("kind").asText()).isEqualTo("control-plane");
         assertThat(component.has("variant")).isFalse();
@@ -1382,7 +1372,7 @@ class RecipePluginTest {
     @Test
     void reportOmitsVariantWhenOnlyTheOptimizationIsRecorded() throws IOException {
         writeModule("build-metadata", "");
-        recipe(V2_HEADER + "controlPlane: {modules: [build-metadata], build: {mode: native, native: {optimization: s}}}\n");
+        recipe(HEADER + "controlPlane: {modules: [build-metadata], build: {mode: native, native: {optimization: s}}}\n");
 
         run("assembleRecipe", "-Precipe=recipe.yaml", docker());
 
@@ -1396,7 +1386,7 @@ class RecipePluginTest {
     void jvmTierReachesBuildMetadataAndTheReport() throws IOException {
         writeModule("build-metadata", "");
         for (String[] tier : new String[][] {{"-XX:TieredStopAtLevel=1", "c1"}, {"-Xmx128m", "c2"}, {"-Xint", "interpreted"}}) {
-            recipe(V2_HEADER + "controlPlane: {modules: [build-metadata], build: {mode: jvm, variant: jvm-" + tier[1]
+            recipe(HEADER + "controlPlane: {modules: [build-metadata], build: {mode: jvm, variant: jvm-" + tier[1]
                     + "}, jvm: {args: ['" + tier[0] + "']}}\n");
 
             assertThat(run("printRecipeProps", "-Precipe=recipe.yaml").getOutput()).contains(
@@ -1420,13 +1410,16 @@ class RecipePluginTest {
                 .orElseThrow(() -> new AssertionError("no buildx build of " + reference + " (push " + push + ") in " + calls));
     }
 
-    private static final String MULTI_ARCH = V2_HEADER + """
+    private static final String MULTI_ARCH = HEADER + """
             registry: {repository: registry.example:5000/team, tag: "1.0.0", platforms: [linux/amd64, linux/arm64], provenance: true}
             controlPlane:
               modules: []
               build: {mode: native, builder: container}
               container: {image: control-plane}
               config: {nanofaas: {metrics: {profile: basic}}}
+            """;
+    private static final String MULTI_ARCH_COMPONENTS = HEADER + """
+            registry: {repository: registry.example:5000/team, tag: "1.0.0", platforms: [linux/amd64, linux/arm64], provenance: true}
             functions:
               - {name: word-stats, sdk: java, build: {mode: jvm}, container: {image: ws-java}}
               - {name: word-stats, sdk: python, container: {image: ws-python}}
@@ -1436,7 +1429,7 @@ class RecipePluginTest {
 
     @Test
     void containerBuilderCompilesInsideTheBuilderAndPackagesAsUsual() throws IOException {
-        recipe(V2_HEADER + """
+        recipe(HEADER + """
                 controlPlane:
                   modules: []
                   build: {mode: native, builder: container, native: {gc: G1}}
@@ -1469,7 +1462,7 @@ class RecipePluginTest {
 
     @Test
     void hostAndContainerBuildersMixAndImagelessComponentsStillBuild() throws IOException {
-        recipe(V2_HEADER + CP_JVM + """
+        recipe(HEADER + """
                 functions: [{name: word-stats, sdk: java, build: {mode: native}}]
                 services: [{name: warm-echo, sdk: java, build: {mode: native, builder: container}}]
                 """);
@@ -1482,18 +1475,18 @@ class RecipePluginTest {
         assertThat(containerBuild()).contains("NATIVE_TASK=:services:java:warm-echo:nativeCompile",
                 "GRAALVM_DISTRIBUTION=community", "GRADLE_ARGS=-PnanofaasBuildType=native");
         assertThat(containerBuild()).noneMatch(argument -> argument.startsWith("NATIVE_AOT_CONFIG="));
-        assertThat(report().at("/components/1/native/builder").asText()).isEqualTo("host");
-        assertThat(report().at("/components/1/native").has("distribution")).isFalse();
+        assertThat(report().at("/components/0/native/builder").asText()).isEqualTo("host");
+        assertThat(report().at("/components/0/native").has("distribution")).isFalse();
     }
 
     @Test
     void containerBuilderFailsEarlyOnSplittableArgumentsAndMissingContainerdRepository() throws IOException {
-        recipe(V2_HEADER + "controlPlane: {modules: [], build: {mode: native, builder: container}}\n");
+        recipe(HEADER + "controlPlane: {modules: [], build: {mode: native, builder: container}}\n");
         assertThat(fails("assembleRecipe", "-Precipe=recipe.yaml", docker(), "-PnativeBuildMemory=6 g"))
                 .contains("-PnativeBuildMemory=6 g").contains("whitespace");
 
         writeModule("containerd-deployment-provider", "");
-        recipe(V2_HEADER + "controlPlane: {modules: [containerd-deployment-provider], build: {mode: native, builder: container}}\n");
+        recipe(HEADER + "controlPlane: {modules: [containerd-deployment-provider], build: {mode: native, builder: container}}\n");
         assertThat(fails("assembleRecipe", "-Precipe=recipe.yaml", docker(), "-PcontainerdMavenLocal=true"))
                 .contains("needs -Dmaven.repo.local");
         assertThat(projectDir.resolve("docker.log")).doesNotExist();
@@ -1502,7 +1495,7 @@ class RecipePluginTest {
     @Test
     void containerBuilderHandsTheStagedContainerdRepositoryToTheBuilder() throws IOException {
         writeModule("containerd-deployment-provider", "");
-        recipe(V2_HEADER + "controlPlane: {modules: [containerd-deployment-provider], build: {mode: native, builder: container}}\n");
+        recipe(HEADER + "controlPlane: {modules: [containerd-deployment-provider], build: {mode: native, builder: container}}\n");
         Path repository = Files.createDirectories(outsideDir.resolve("containerd-m2"));
 
         run("assembleRecipe", "-Precipe=recipe.yaml", docker(), "-PcontainerdMavenLocal=true",
@@ -1516,7 +1509,7 @@ class RecipePluginTest {
     @Test
     void containerdDefaultsToCentralEvenWithGenericMavenRepository() throws IOException {
         writeModule("containerd-deployment-provider", "");
-        recipe(V2_HEADER + "controlPlane: {modules: [containerd-deployment-provider], build: {mode: native, builder: container}}\n");
+        recipe(HEADER + "controlPlane: {modules: [containerd-deployment-provider], build: {mode: native, builder: container}}\n");
         run("assembleRecipe", "-Precipe=recipe.yaml", docker(), "-Dmaven.repo.local=" + outsideDir);
         assertThat(containerBuild()).contains("containerd_maven_repo="
                 + projectDir.resolve("tools/native-java/empty-maven-repo"));
@@ -1538,7 +1531,7 @@ class RecipePluginTest {
 
     @Test
     void previewShowsTheContainerBuilder() throws IOException {
-        recipe(V2_HEADER + "controlPlane: {modules: [], build: {mode: native, builder: container, native: {gc: G1}}}\n");
+        recipe(HEADER + "controlPlane: {modules: [], build: {mode: native, builder: container, native: {gc: G1}}}\n");
 
         assertThat(run("validateRecipe", "-Precipe=recipe.yaml").getOutput()).contains(
                 "docker build -f tools/native-java/Dockerfile --target native-executable (container builder, oracle)");
@@ -1553,20 +1546,17 @@ class RecipePluginTest {
                 "native", ":control-plane:nativeCompile", null, null, "control-plane/", "img", null, null,
                 new RecipeBuildProperties.NativeOptions("3", "serial", List.of(), "container", "community", null));
 
-        assertThat(RecipeTasks.hostProblem("Mac OS X", host, 2)).contains("Linux host")
+        assertThat(RecipeTasks.hostProblem("Mac OS X", host)).contains("Linux host")
                 .contains("use build.builder: container");
-        // v1 has no build.builder: point to the version that does instead of suggesting an invalid field.
-        assertThat(RecipeTasks.hostProblem("Mac OS X", host, 1)).contains("Linux host")
-                .contains("build.builder: container needs schemaVersion: 2").doesNotContain("; use build.builder");
-        assertThat(RecipeTasks.hostProblem("Mac OS X", container, 2)).isNull();
-        assertThat(RecipeTasks.hostProblem("Linux", host, 1)).isNull();
+        assertThat(RecipeTasks.hostProblem("Mac OS X", container)).isNull();
+        assertThat(RecipeTasks.hostProblem("Linux", host)).isNull();
     }
 
 
     @Test
     void skippingCleanRecipeStillRefusesAnUnownedOutputWhenEveryComponentIsContainerBuilt() throws IOException {
         // Nothing for stageRecipe to copy: its Sync is skipped as NO-SOURCE, and so is its own ownership check.
-        recipe(V2_HEADER + "controlPlane: {modules: [], build: {mode: native, builder: container}, config: {a: 1}}\n");
+        recipe(HEADER + "controlPlane: {modules: [], build: {mode: native, builder: container}, config: {a: 1}}\n");
         Path unrelated = Files.createDirectories(outsideDir.resolve("skip-clean-container"));
         Files.writeString(unrelated.resolve("keep.txt"), "user data");
         Files.writeString(unrelated.resolve("distribution.json"), "user report");
@@ -1598,6 +1588,19 @@ class RecipePluginTest {
                 "--build-arg", "GRADLE_ARGS=-PnanofaasBuildType=native -PcontrolPlaneModules=none",
                 "--build-arg", "NATIVE_AOT_CONFIG=" + base64("nanofaas:\n  metrics:\n    profile: basic\n"),
                 root.toString());
+        Path staged = projectDir.resolve("build/recipes/demo");
+        assertThat(projectDir.resolve("markers/control-plane-nativeCompile")).doesNotExist();
+        assertThat(staged.resolve("control-plane/config/recipe.yaml")).content().contains("profile: basic");
+        assertThat(staged.resolve("control-plane/application")).doesNotExist();
+        assertThat(RecipeOutput.validReport(report())).isTrue();
+        JsonNode image = image(report(), MA_CP);
+        assertThat(image.get("status").asText()).isEqualTo("built");
+        assertThat(image.get("platforms").toString()).isEqualTo("[\"linux/amd64\",\"linux/arm64\"]");
+        assertThat(image.get("provenance").asBoolean()).isTrue();
+        assertThat(image.has("id")).isFalse();
+
+        recipe(MULTI_ARCH_COMPONENTS);
+        run("assembleRecipe", "-Precipe=recipe.yaml", docker(), "-PrecipeBuilder=multi");
         assertThat(buildxBuild("registry.example:5000/team/ws-java:1.0.0", false)).endsWith("-f",
                 root.resolve("deploy/recipes/Dockerfile.jvm").toString(),
                 root.resolve("build/recipes/demo/functions/java/word-stats").toString());
@@ -1605,27 +1608,18 @@ class RecipePluginTest {
                 root.resolve("functions/python/word-stats/Dockerfile").toString(), root.toString());
         assertThat(buildxBuild("registry.example:5000/team/warm-echo:1.0.0", false)).contains("--target", "recipe-native",
                 "recipe=" + root.resolve("build/recipes/demo/services/java/warm-echo"));
-        assertThat(calls).noneMatch(call -> call.getFirst().equals("build") || call.getFirst().equals("image")
+        assertThat(dockerCalls()).noneMatch(call -> call.getFirst().equals("build") || call.getFirst().equals("image")
                 || call.contains("--push"));
 
-        Path staged = projectDir.resolve("build/recipes/demo");
-        assertThat(projectDir.resolve("markers/control-plane-nativeCompile")).doesNotExist();
-        assertThat(staged.resolve("control-plane/config/recipe.yaml")).content().contains("profile: basic");
-        assertThat(staged.resolve("control-plane/application")).doesNotExist();
         assertThat(staged.resolve("services/java/warm-echo")).isDirectory();
-        assertThat(report().at("/components/3/artifact").isNull()).isTrue();
-        assertThat(report().at("/components/3/files").isEmpty()).isTrue();
+        assertThat(report().at("/components/2/artifact").isNull()).isTrue();
+        assertThat(report().at("/components/2/files").isEmpty()).isTrue();
         assertThat(RecipeOutput.validReport(report())).isTrue();
-        JsonNode image = image(report(), MA_CP);
-        assertThat(image.get("status").asText()).isEqualTo("built");
-        assertThat(image.get("platforms").toString()).isEqualTo("[\"linux/amd64\",\"linux/arm64\"]");
-        assertThat(image.get("provenance").asBoolean()).isTrue();
-        assertThat(image.has("id")).isFalse();
     }
 
     @Test
     void multiArchChecksTheBuilderBeforeEmptyingTheOutput() throws IOException {
-        recipe(V2_HEADER + "registry: {repository: registry.example/team, tag: t, platforms: [linux/amd64, linux/arm64]}\n"
+        recipe(HEADER + "registry: {repository: registry.example/team, tag: t, platforms: [linux/amd64, linux/arm64]}\n"
                 + "controlPlane: {modules: [], build: {mode: jvm}, container: {image: cp}}\n");
         run("assembleRecipe", "-Precipe=recipe.yaml", docker());
         Files.writeString(projectDir.resolve("builder-platforms"), "Platforms: linux/arm64\n");
@@ -1639,12 +1633,12 @@ class RecipePluginTest {
 
     @Test
     void multiArchRejectsHostBuiltNativeImagesAndAStrayBuilder() throws IOException {
-        recipe(V2_HEADER + "registry: {repository: registry.example/team, tag: t, platforms: [linux/amd64, linux/arm64]}\n"
+        recipe(HEADER + "registry: {repository: registry.example/team, tag: t, platforms: [linux/amd64, linux/arm64]}\n"
                 + "controlPlane: {modules: [], build: {mode: native}, container: {image: cp}}\n");
         assertThat(fails("assembleRecipe", "-Precipe=recipe.yaml", docker())).contains("controlPlane.container.image")
                 .contains("builder: host").contains("use build.builder: container");
 
-        recipe(V2_HEADER + "registry: {repository: registry.example/team, tag: t}\n"
+        recipe(HEADER + "registry: {repository: registry.example/team, tag: t}\n"
                 + "controlPlane: {modules: [], build: {mode: jvm}, container: {image: cp}}\n");
         assertThat(fails("assembleRecipe", "-Precipe=recipe.yaml", docker(), "-PrecipeBuilder=multi"))
                 .contains("-PrecipeBuilder").contains("registry.platforms");
@@ -1653,7 +1647,7 @@ class RecipePluginTest {
 
     @Test
     void multiArchWithoutImagesNeedsNoBuilder() throws IOException {
-        recipe(V2_HEADER + "registry: {repository: registry.example/team, tag: t, platforms: [linux/amd64]}\n" + CP_JVM);
+        recipe(HEADER + "registry: {repository: registry.example/team, tag: t, platforms: [linux/amd64]}\n" + CP_JVM);
 
         run("assembleRecipe", "-Precipe=recipe.yaml", docker());
 
@@ -1664,7 +1658,7 @@ class RecipePluginTest {
     void hostBuiltNativeImageOnTheHostPlatformPackagesTheStagedExecutable() throws IOException {
         String host = RecipeBuildx.hostPlatform(System.getProperty("os.arch"));
         org.junit.jupiter.api.Assumptions.assumeTrue(host != null, "no image platform for this architecture");
-        recipe(V2_HEADER + "registry: {repository: registry.example/team, tag: t, platforms: [" + host + "]}\n"
+        recipe(HEADER + "registry: {repository: registry.example/team, tag: t, platforms: [" + host + "]}\n"
                 + "controlPlane: {modules: [], build: {mode: native}, container: {image: cp}}\n");
 
         run("assembleRecipe", "-Precipe=recipe.yaml", docker());
@@ -1679,7 +1673,7 @@ class RecipePluginTest {
 
     @Test
     void previewShowsTheBuildxPath() throws IOException {
-        recipe(V2_HEADER + "registry: {repository: registry.example/team, tag: t, platforms: [linux/amd64, linux/arm64],"
+        recipe(HEADER + "registry: {repository: registry.example/team, tag: t, platforms: [linux/amd64, linux/arm64],"
                 + " provenance: true}\ncontrolPlane: {modules: [], build: {mode: native, builder: container},"
                 + " container: {image: cp}}\n");
 
@@ -1690,11 +1684,13 @@ class RecipePluginTest {
                         + " provenance: max)");
     }
 
-    private static final String MULTI_ARCH_PUBLISH = V2_HEADER + """
+    private static final String MULTI_ARCH_PUBLISH = HEADER + """
             registry: {repository: registry.example:5000/team, tag: "1.0.0", platforms: [linux/amd64, linux/arm64], provenance: true}
-            controlPlane: {modules: [], build: {mode: jvm}, container: {image: control-plane}}
-            functions: [{name: word-stats, sdk: python, container: {image: ws-python}}]
+            functions:
+              - {name: word-stats, sdk: java, build: {mode: jvm}, container: {image: ws-java}}
+              - {name: word-stats, sdk: python, container: {image: ws-python}}
             """;
+    private static final String MA_JAVA = "registry.example:5000/team/ws-java:1.0.0";
     private static final String MA_PY = "registry.example:5000/team/ws-python:1.0.0";
 
     @Test
@@ -1704,28 +1700,28 @@ class RecipePluginTest {
         run("publishRecipe", "-Precipe=recipe.yaml", docker());
 
         List<List<String>> calls = dockerCalls();
-        List<String> assembled = buildxBuild(MA_CP, false);
-        List<String> pushed = buildxBuild(MA_CP, true);
+        List<String> assembled = buildxBuild(MA_JAVA, false);
+        List<String> pushed = buildxBuild(MA_JAVA, true);
         assertThat(calls.lastIndexOf(buildxBuild(MA_PY, false))).isLessThan(calls.indexOf(pushed));
         List<String> withoutPush = new ArrayList<>(pushed);
         withoutPush.subList(withoutPush.indexOf("--push"), withoutPush.indexOf("--push") + 3).clear();
         assertThat(withoutPush).as("the push repeats the assembled build").isEqualTo(assembled);
         assertThat(pushed.get(pushed.indexOf("--push") + 1)).isEqualTo("--metadata-file");
         assertThat(calls).contains(List.of("buildx", "imagetools", "inspect",
-                "registry.example:5000/team/control-plane@" + digestOf("index-" + MA_CP), "--raw"));
+                "registry.example:5000/team/ws-java@" + digestOf("index-" + MA_JAVA), "--raw"));
         assertThat(calls).noneMatch(call -> call.getFirst().equals("push"));
 
-        JsonNode image = image(report(), MA_CP);
+        JsonNode image = image(report(), MA_JAVA);
         assertThat(image.get("status").asText()).isEqualTo("published");
-        assertThat(image.get("digest").asText()).isEqualTo(digestOf("index-" + MA_CP));
-        assertThat(image.get("manifests").toString()).isEqualTo("{\"linux/amd64\":\"" + digestOf(MA_CP + "@linux/amd64")
-                + "\",\"linux/arm64\":\"" + digestOf(MA_CP + "@linux/arm64") + "\"}");
+        assertThat(image.get("digest").asText()).isEqualTo(digestOf("index-" + MA_JAVA));
+        assertThat(image.get("manifests").toString()).isEqualTo("{\"linux/amd64\":\"" + digestOf(MA_JAVA + "@linux/amd64")
+                + "\",\"linux/arm64\":\"" + digestOf(MA_JAVA + "@linux/arm64") + "\"}");
         assertThat(image(report(), MA_PY).get("status").asText()).isEqualTo("published");
     }
 
     @Test
     void multiArchPublishOfOnePlatformWithoutProvenanceRecordsItsManifest() throws IOException {
-        recipe(V2_HEADER + "registry: {repository: registry.example:5000/team, tag: \"1.0.0\", platforms: [linux/arm64]}\n"
+        recipe(HEADER + "registry: {repository: registry.example:5000/team, tag: \"1.0.0\", platforms: [linux/arm64]}\n"
                 + "controlPlane: {modules: [], build: {mode: jvm}, container: {image: control-plane}}\n");
 
         run("publishRecipe", "-Precipe=recipe.yaml", docker());
@@ -1741,11 +1737,11 @@ class RecipePluginTest {
         recipe(MULTI_ARCH_PUBLISH);
         Files.writeString(projectDir.resolve("drop-linux-arm64"), "");
 
-        assertThat(fails("publishRecipe", "-Precipe=recipe.yaml", docker())).contains(MA_CP
+        assertThat(fails("publishRecipe", "-Precipe=recipe.yaml", docker())).contains(MA_JAVA
                 + " was pushed, but its platforms [linux/amd64] do not match [linux/amd64, linux/arm64]");
-        JsonNode image = image(report(), MA_CP);
+        JsonNode image = image(report(), MA_JAVA);
         assertThat(image.get("status").asText()).isEqualTo("published-unverified");
-        assertThat(image.get("digest").asText()).isEqualTo(digestOf("index-" + MA_CP));
+        assertThat(image.get("digest").asText()).isEqualTo(digestOf("index-" + MA_JAVA));
         assertThat(image.has("manifests")).isFalse();
         assertThat(image(report(), MA_PY).get("status").asText()).isEqualTo("built");
     }
@@ -1756,8 +1752,8 @@ class RecipePluginTest {
         Files.writeString(projectDir.resolve("no-digest"), "");
 
         assertThat(fails("publishRecipe", "-Precipe=recipe.yaml", docker()))
-                .contains(MA_CP + " was pushed, but its digest could not be read from the build metadata");
-        JsonNode image = image(report(), MA_CP);
+                .contains(MA_JAVA + " was pushed, but its digest could not be read from the build metadata");
+        JsonNode image = image(report(), MA_JAVA);
         assertThat(image.get("status").asText()).isEqualTo("published-unverified");
         assertThat(image.get("digest").isNull()).isTrue();
         assertThat(dockerCalls()).noneMatch(call -> call.contains("imagetools"));
@@ -1769,9 +1765,9 @@ class RecipePluginTest {
         Files.writeString(projectDir.resolve("remove-metadata"), "");
 
         assertThat(fails("publishRecipe", "-Precipe=recipe.yaml", docker()))
-                .contains(MA_CP + " was pushed, but its digest could not be read from the build metadata")
+                .contains(MA_JAVA + " was pushed, but its digest could not be read from the build metadata")
                 .contains("already published before it: []");
-        JsonNode image = image(report(), MA_CP);
+        JsonNode image = image(report(), MA_JAVA);
         assertThat(image.get("status").asText()).isEqualTo("published-unverified");
         assertThat(image.get("digest").isNull()).isTrue();
     }
@@ -1783,12 +1779,12 @@ class RecipePluginTest {
 
         assertThat(fails("publishRecipe", "-Precipe=recipe.yaml", docker()))
                 .contains("docker buildx build --push " + MA_PY + " failed")
-                .contains("already published: [" + MA_CP + "@" + digestOf("index-" + MA_CP) + "]");
-        assertThat(image(report(), MA_CP).get("status").asText()).isEqualTo("published");
+                .contains("already published: [" + MA_JAVA + "@" + digestOf("index-" + MA_JAVA) + "]");
+        assertThat(image(report(), MA_JAVA).get("status").asText()).isEqualTo("published");
         assertThat(image(report(), MA_PY).get("status").asText()).isEqualTo("failed");
     }
 
-    private static final String FULL_RECIPE = HEADER + """
+    private static final String SERVER_RECIPE = HEADER + """
             registry: {repository: registry.example:5000/team, tag: "1.0.0"}
             controlPlane:
               modules: []
@@ -1796,6 +1792,9 @@ class RecipePluginTest {
               jvm: {args: ['-Xmx128m', '-Dgreeting=hello world', '-Dquote="x"', 'C:\\tmp']}
               container: {image: control-plane}
               config: {nanofaas: {metrics: {profile: basic}}}
+            """;
+    private static final String FULL_RECIPE = HEADER + """
+            registry: {repository: registry.example:5000/team, tag: "1.0.0"}
             functions:
               - {name: word-stats, sdk: java-lite, build: {mode: native}, container: {image: ws-lite}}
               - {name: word-stats, sdk: java, build: {mode: jvm}}
@@ -1804,16 +1803,12 @@ class RecipePluginTest {
 
     @Test
     void assembleBuildsOnlySelectedArtifactsAndImagesWithoutPushing() throws IOException {
-        recipe(FULL_RECIPE);
+        recipe(SERVER_RECIPE);
 
         BuildResult result = run("assembleRecipe", "-Precipe=recipe.yaml", "-PrecipeTag=2.0.0", docker());
 
         assertThat(result.task(":control-plane:bootJar").getOutcome()).isEqualTo(TaskOutcome.SUCCESS);
-        assertThat(result.task(":functions:java:word-stats-lite:nativeCompile").getOutcome()).isEqualTo(TaskOutcome.SUCCESS);
-        assertThat(result.task(":functions:java:word-stats:bootJar").getOutcome()).isEqualTo(TaskOutcome.SUCCESS);
         assertThat(result.task(":control-plane:nativeCompile")).isNull();
-        assertThat(result.task(":functions:java:word-stats-lite:installDist")).isNull();
-        assertThat(result.task(":functions:java:word-stats:nativeCompile")).isNull();
 
         Path out = projectDir.resolve("build/recipes/demo");
         assertThat(out.resolve("control-plane/app.jar")).isRegularFile();
@@ -1824,6 +1819,12 @@ class RecipePluginTest {
                 .doesNotContain("UseSerialGC");
         assertThat(Files.readString(out.resolve("control-plane/launch.args"))).isEqualTo("\"-jar\"\n\"app.jar\"\n");
         assertThat(Files.readString(out.resolve("control-plane/config/recipe.yaml"))).contains("profile: basic");
+        recipe(FULL_RECIPE);
+        result = run("assembleRecipe", "-Precipe=recipe.yaml", "-PrecipeTag=2.0.0", docker());
+        assertThat(result.task(":functions:java:word-stats-lite:nativeCompile").getOutcome()).isEqualTo(TaskOutcome.SUCCESS);
+        assertThat(result.task(":functions:java:word-stats:bootJar").getOutcome()).isEqualTo(TaskOutcome.SUCCESS);
+        assertThat(result.task(":functions:java:word-stats-lite:installDist")).isNull();
+        assertThat(result.task(":functions:java:word-stats:nativeCompile")).isNull();
         assertThat(out.resolve("functions/java-lite/word-stats/application")).isExecutable();
         assertThat(out.resolve("functions/java-lite/word-stats/unrelated.txt")).doesNotExist();
         assertThat(out.resolve("functions/java/word-stats/app.jar")).isRegularFile();
@@ -1863,7 +1864,7 @@ class RecipePluginTest {
 
     @Test
     void liteJvmStagesClasspathAndMainClass() throws IOException {
-        recipe(HEADER + CP_JVM + "functions: [{name: word-stats, sdk: java-lite, build: {mode: jvm}}]\n");
+        recipe(HEADER + "functions: [{name: word-stats, sdk: java-lite, build: {mode: jvm}}]\n");
 
         BuildResult result = run("assembleRecipe", "-Precipe=recipe.yaml", docker());
 
@@ -1891,7 +1892,7 @@ class RecipePluginTest {
         Path report = projectDir.resolve("build/recipes/demo/distribution.json");
         Files.writeString(report, Files.readString(report).replace("\"built\"", "\"published\", \"digest\" : \"sha256:old\""));
 
-        recipe(HEADER + CP_JVM + "functions: [{name: word-stats, sdk: python, container: {image: ws-python}}]\n");
+        recipe(HEADER + "functions: [{name: word-stats, sdk: python, container: {image: ws-python}}]\n");
         run("assembleRecipe", "-Precipe=recipe.yaml", docker());
 
         assertThat(projectDir.resolve("build/recipes/demo/functions/java-lite")).doesNotExist();
@@ -1942,13 +1943,15 @@ class RecipePluginTest {
         assertThat(fails("assembleRecipe")).contains("assembleRecipe requires -Precipe=<file>");
     }
 
-    private static final String CP_REF = "registry.example:5000/team/control-plane:2.0.0";
+    private static final String JAVA_REF = "registry.example:5000/team/ws-java:2.0.0";
+    private static final String PUBLISH_FUNCTIONS = FULL_RECIPE.replace(
+            "build: {mode: jvm}", "build: {mode: jvm}, container: {image: ws-java}");
     private static final String LITE_REF = "registry.example:5000/team/ws-lite:2.0.0";
     private static final String PYTHON_REF = "registry.example:5000/team/ws-python:2.0.0";
 
     @Test
     void publishPushesAfterAllBuildsAndRecordsRegistryDigests() throws IOException {
-        recipe(FULL_RECIPE);
+        recipe(PUBLISH_FUNCTIONS);
 
         run("publishRecipe", "-Precipe=recipe.yaml", "-PrecipeTag=2.0.0", docker());
 
@@ -1956,11 +1959,11 @@ class RecipePluginTest {
         List<String> commands = calls.stream().map(List::getFirst).toList();
         assertThat(commands.lastIndexOf("build")).isLessThan(commands.indexOf("push"));
         assertThat(calls.stream().filter(call -> call.getFirst().equals("push")))
-                .containsExactly(List.of("push", CP_REF), List.of("push", LITE_REF), List.of("push", PYTHON_REF));
+                .containsExactly(List.of("push", LITE_REF), List.of("push", JAVA_REF), List.of("push", PYTHON_REF));
         JsonNode report = report();
         assertThat(report.get("tag").asText()).isEqualTo("2.0.0");
-        assertThat(image(report, CP_REF).get("status").asText()).isEqualTo("published");
-        assertThat(image(report, CP_REF).get("digest").asText()).isEqualTo(digestOf(CP_REF));
+        assertThat(image(report, LITE_REF).get("status").asText()).isEqualTo("published");
+        assertThat(image(report, LITE_REF).get("digest").asText()).isEqualTo(digestOf(LITE_REF));
         assertThat(image(report, PYTHON_REF).get("digest").asText()).isEqualTo(digestOf(PYTHON_REF));
     }
 
@@ -1979,36 +1982,19 @@ class RecipePluginTest {
 
     @Test
     void failedSecondPushKeepsTheFirstSuccessInTheReport() throws IOException {
-        recipe(FULL_RECIPE);
+        recipe(PUBLISH_FUNCTIONS);
         Files.writeString(projectDir.resolve("fail-push-2"), "");
 
         String output = fails("publishRecipe", "-Precipe=recipe.yaml", "-PrecipeTag=2.0.0", docker());
 
-        assertThat(output).contains("docker push " + LITE_REF + " failed")
-                .contains("already published: [" + CP_REF + "@" + digestOf(CP_REF) + "]");
+        assertThat(output).contains("docker push " + JAVA_REF + " failed")
+                .contains("already published: [" + LITE_REF + "@" + digestOf(LITE_REF) + "]");
         JsonNode report = report();
-        assertThat(image(report, CP_REF).get("status").asText()).isEqualTo("published");
-        assertThat(image(report, CP_REF).get("digest").asText()).isEqualTo(digestOf(CP_REF));
-        assertThat(image(report, LITE_REF).get("status").asText()).isEqualTo("failed");
+        assertThat(image(report, LITE_REF).get("status").asText()).isEqualTo("published");
+        assertThat(image(report, LITE_REF).get("digest").asText()).isEqualTo(digestOf(LITE_REF));
+        assertThat(image(report, JAVA_REF).get("status").asText()).isEqualTo("failed");
         assertThat(image(report, PYTHON_REF).get("status").asText()).isEqualTo("built");
         assertThat(dockerCalls()).doesNotContain(List.of("push", PYTHON_REF));
-    }
-
-    @Test
-    void missingPushDigestFallsBackToTheMatchingRepoDigest() throws IOException {
-        recipe(PUBLISH_CP_ONLY);
-        Files.writeString(projectDir.resolve("no-digest"), "");
-        String other = "sha256:" + "c".repeat(64);
-        String matching = "sha256:" + "d".repeat(64);
-        Files.writeString(projectDir.resolve("repo-digests"), "[\"registry.example:5000/team/other@" + other
-                + "\",\"registry.example:5000/team/control-plane@" + matching + "\"]\n");
-
-        run("publishRecipe", "-Precipe=recipe.yaml", docker());
-
-        assertThat(dockerCalls()).contains(List.of("image", "inspect", "--format", "{{json .RepoDigests}}",
-                "registry.example:5000/team/control-plane:1.0.0"));
-        assertThat(image(report(), "registry.example:5000/team/control-plane:1.0.0").get("digest").asText())
-                .isEqualTo(matching);
     }
 
     @Test

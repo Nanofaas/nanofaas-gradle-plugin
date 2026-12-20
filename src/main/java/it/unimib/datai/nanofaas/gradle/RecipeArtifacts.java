@@ -337,8 +337,7 @@ final class RecipeArtifacts {
             task.dependsOn("assembleRecipe");
             task.doLast(ignored -> {
                 if (platforms == null) {
-                    publish(services.getExec(), docker, output.resolve(REPORT),
-                            recipe.declaredVersion() < 3 && !root.hasProperty("nanofaasRole"));
+                    publish(services.getExec(), docker, output.resolve(REPORT));
                 } else {
                     publishBuildx(services.getExec(), docker, output.resolve(REPORT), buildxCommands);
                 }
@@ -347,11 +346,10 @@ final class RecipeArtifacts {
         // Checked once the graph is known and before any task runs, so a doomed publish builds nothing.
         root.getGradle().getTaskGraph().whenReady(graph -> {
             if (graph.hasTask(root.getPath().equals(":") ? ":publishRecipe" : root.getPath() + ":publishRecipe")) {
-                if ((root.hasProperty("nanofaasRole") || recipe.declaredVersion() >= 3)
-                        && (RecipeTasks.localInputs(root, recipe.data()) || selected.values().stream().anyMatch(entry ->
+                if (RecipeTasks.localInputs(root, recipe.data()) || selected.values().stream().anyMatch(entry ->
                             entry.source().path("local").asBoolean() || entry.source().path("dirty").asBoolean()
                             || (entry.sdkSource() != null && (entry.sdkSource().path("local").asBoolean()
-                            || entry.sdkSource().path("dirty").asBoolean()))))) {
+                            || entry.sdkSource().path("dirty").asBoolean())))) {
                     throw RecipeReader.failure(recipe.source(), "publishRecipe refuses local sources or overrides");
                 }
                 if (recipe.data().path("registry").isMissingNode()) {
@@ -368,7 +366,7 @@ final class RecipeArtifacts {
      * Pushes each image in report order, rewriting the report after every push so that a later failure never hides
      * an earlier success. No retry and no rollback: a registry offers no transaction across images.
      */
-    static void publish(ExecOperations exec, String docker, Path reportFile, boolean legacy) {
+    static void publish(ExecOperations exec, String docker, Path reportFile) {
         ObjectNode report = readReport(reportFile);
         List<String> published = new ArrayList<>();
         for (JsonNode component : report.get("components")) {
@@ -390,9 +388,6 @@ final class RecipeArtifacts {
                         + published);
             }
             String digest = pushedDigest(output.toString(StandardCharsets.UTF_8), reference);
-            if (digest == null && legacy) {
-                digest = repoDigest(exec, docker, reference);
-            }
             image.put("status", digest == null ? "published-unverified" : "published");
             image.put("digest", digest);
             try {
@@ -509,28 +504,6 @@ final class RecipeArtifacts {
             }
         }
         return null;
-    }
-
-    /** Falls back to the local RepoDigests entry of this reference's repository, when exactly one digest matches. */
-    private static String repoDigest(ExecOperations exec, String docker, String reference) {
-        String repository = reference.substring(0, reference.lastIndexOf(':')) + "@";
-        ByteArrayOutputStream output = new ByteArrayOutputStream();
-        try {
-            exec.exec(spec -> {
-                spec.commandLine(docker, "image", "inspect", "--format", "{{json .RepoDigests}}", reference);
-                spec.setStandardOutput(output);
-                spec.setIgnoreExitValue(true);
-            });
-            List<String> digests = new ArrayList<>();
-            JSON.readTree(output.toString(StandardCharsets.UTF_8)).forEach(entry -> {
-                if (entry.asText().startsWith(repository)) {
-                    digests.add(entry.asText().substring(repository.length()));
-                }
-            });
-            return digests.stream().distinct().count() == 1 ? digests.getFirst() : null;
-        } catch (IOException | RuntimeException exception) {
-            return null;
-        }
     }
 
     /** The local image ID, so an image that is built but never pushed can still be pinned. */
