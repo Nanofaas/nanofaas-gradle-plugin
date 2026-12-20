@@ -116,8 +116,8 @@ need a checkout. For a Rust server, substitute `-PnanofaasRustDir` for
 `-PnanofaasJavaDir`.
 
 ```sh
-./gradlew assembleRecipe -Precipe=recipes/local-demo.yaml \\
-  -PnanofaasPluginDir=/work/nanofaas-gradle-plugin \\
+./gradlew assembleRecipe -Precipe=recipes/local-demo.yaml \
+  -PnanofaasPluginDir=/work/nanofaas-gradle-plugin \
   -PnanofaasJavaDir=/work/java -PnanofaasFunctionsDir=/work/functions
 ```
 
