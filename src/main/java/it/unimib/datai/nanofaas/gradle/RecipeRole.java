@@ -7,11 +7,13 @@ import org.gradle.api.initialization.Settings;
 import java.util.List;
 
 enum RecipeRole {
-    LEGACY, JAVA, RUST, SDKS, FUNCTIONS, PLATFORM;
+    JAVA, RUST, SDKS, FUNCTIONS, PLATFORM;
 
     static RecipeRole of(Settings settings) {
         String value = settings.getProviders().gradleProperty("nanofaasRole").getOrNull();
-        if (value == null) return LEGACY;
+        if (value == null) {
+            throw new GradleException("nanofaasRole is required (expected java, rust, sdks, functions or platform)");
+        }
         return switch (value) {
             case "java" -> JAVA;
             case "rust" -> RUST;
@@ -24,7 +26,7 @@ enum RecipeRole {
     }
 
     boolean ownsJavaModules() {
-        return this == LEGACY || this == JAVA;
+        return this == JAVA;
     }
 
     boolean supportsCli() {
@@ -44,7 +46,6 @@ enum RecipeRole {
         boolean rust = RecipeRust.selected(data);
         boolean components = !data.path("functions").isEmpty() || !data.path("services").isEmpty();
         boolean supported = switch (this) {
-            case LEGACY -> (!cliOnly || server) && (!components || !server || cliOnly);
             case PLATFORM -> !cliOnly || server;
             case JAVA -> server && !rust && (cliOnly || !components);
             case RUST -> server && rust && (cliOnly || !components);

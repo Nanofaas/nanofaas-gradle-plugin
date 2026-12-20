@@ -23,6 +23,7 @@ class ControlPlaneModulesPluginTest {
 
     @BeforeEach
     void writeBuildFiles() throws IOException {
+        Files.writeString(projectDir.resolve("gradle.properties"), "nanofaasRole=java\n");
         Files.writeString(projectDir.resolve("settings.gradle"),
                 "plugins { id 'io.github.nanofaas.build' }\n");
         Files.writeString(projectDir.resolve("build.gradle"),

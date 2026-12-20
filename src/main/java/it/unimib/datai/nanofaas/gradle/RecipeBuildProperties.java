@@ -19,11 +19,6 @@ final class RecipeBuildProperties {
     static final String CONTROL_PLANE = ":control-plane";
     static final String BUILD_METADATA_PROJECT = ":control-plane-modules:build-metadata";
     static final String BUILD_METADATA_MODULE = "build-metadata";
-    /**
-     * A Spring Boot component's mode. assembleRecipe names no native task, so this is how the build script knows whether
-     * to run Spring AOT (gradle/spring-aot-native-only.gradle).
-     */
-    static final String BUILD_MODE_PROPERTY = "nanofaasRecipeBuildMode";
     /** Where platform/control-plane/build.gradle finds the configuration Spring AOT evaluates conditions with. */
     static final String AOT_CONFIG_PROPERTY = "nanofaasAotConfig";
 
@@ -69,27 +64,6 @@ final class RecipeBuildProperties {
     static Map<String, Map<String, String>> byProject(JsonNode data) {
         Map<String, Map<String, String>> projects = new LinkedHashMap<>();
         putNative(projects, CONTROL_PLANE, data.path("controlPlane"));
-        JsonNode functions = data.path("functions");
-        for (JsonNode function : functions) {
-            String sdk = function.get("sdk").asText();
-            if (sdk.equals("java") || sdk.equals("java-lite")) {
-                String name = function.get("name").asText();
-                String path = ":functions:java:" + name + (sdk.equals("java-lite") ? "-lite" : "");
-                putNative(projects, path, function);
-                if (sdk.equals("java")) {
-                    projects.computeIfAbsent(path, ignored -> new LinkedHashMap<>())
-                            .put(BUILD_MODE_PROPERTY, function.at("/build/mode").asText());
-                }
-            }
-        }
-        for (JsonNode service : data.path("services")) {
-            if (service.get("sdk").asText().equals("java")) {
-                String path = ":services:java:" + service.get("name").asText();
-                putNative(projects, path, service);
-                projects.computeIfAbsent(path, ignored -> new LinkedHashMap<>())
-                        .put(BUILD_MODE_PROPERTY, service.at("/build/mode").asText());
-            }
-        }
         Identity identity = identity(data);
         if (identity != null) {
             Map<String, String> metadata = projects.computeIfAbsent(BUILD_METADATA_PROJECT, ignored -> new LinkedHashMap<>());

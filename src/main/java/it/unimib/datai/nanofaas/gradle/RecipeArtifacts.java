@@ -244,9 +244,8 @@ final class RecipeArtifacts {
             if (!target.containerBuilt() || target.task() == null) {
                 continue;
             }
-            String projectPath = target.task().substring(0, target.task().lastIndexOf(':'));
             // Checked now: a whitespace value must fail before anything is built, not inside the builder.
-            RecipeContainerBuild.gradleArgs(recipe.source(), recipe.data(), projectPath, modules, NullNode.getInstance(),
+            RecipeContainerBuild.gradleArgs(recipe.source(), recipe.data(), modules, NullNode.getInstance(),
                     passThrough, useLocalContainerdRepository);
             if (platforms != null && target.image() != null) {
                 continue; // recipe-native compiles it inside the image build, once per platform
@@ -260,10 +259,10 @@ final class RecipeArtifacts {
                         exec.doFirst(ignored -> exec.commandLine(RecipeContainerBuild.command(docker, rootDir,
                                 output.resolve(target.stagingDir()), target.task(), nativeBinary(root, target),
                                 target.nativeOptions().distribution(),
-                                RecipeContainerBuild.gradleArgs(recipe.source(), recipe.data(), projectPath, modules,
+                                RecipeContainerBuild.gradleArgs(recipe.source(), recipe.data(), modules,
                                         source(services.getExec(), rootDir, output), passThrough, useLocalContainerdRepository),
                                 containerdRepository,
-                                target.controlPlane() ? RecipeBuildProperties.aotConfig(recipe.data()) : null)));
+                                RecipeBuildProperties.aotConfig(recipe.data()))));
                     }));
         }
         List<TaskProvider<Exec>> images = new ArrayList<>();
@@ -543,8 +542,6 @@ final class RecipeArtifacts {
             sync.from(executable, spec -> spec.into(target.stagingDir()).rename(name -> "application"));
             sync.from(executable.map(file -> file.getAsFile().getParentFile()),
                     spec -> spec.into(target.stagingDir()).include("*.so"));
-        } else if (target.sdk().equals("java-lite")) {
-            sync.from(producer, spec -> spec.into(target.stagingDir()).include("lib/**"));
         } else {
             sync.from(producer, spec -> spec.into(target.stagingDir()).rename(name -> "app.jar"));
         }
@@ -635,13 +632,12 @@ final class RecipeArtifacts {
             arguments.addAll(List.of("-f", dockerfile(rootDir, output, target).toString(), context(rootDir, output, target).toString()));
             return arguments;
         }
-        String projectPath = target.task().substring(0, target.task().lastIndexOf(':'));
         List<String> arguments = new ArrayList<>(List.of("-f", rootDir.resolve(RecipeContainerBuild.DOCKERFILE).toString(),
                 "--target", RecipeBuildx.NATIVE_TARGET, "--build-context", "recipe=" + output.resolve(target.stagingDir())));
         arguments.addAll(RecipeContainerBuild.builderArguments(rootDir, target.task(), nativeBinary(root, target),
                 target.nativeOptions().distribution(), RecipeContainerBuild.gradleArgs(recipe.source(), recipe.data(),
-                        projectPath, modules, source(services.getExec(), rootDir, output), passThrough, useLocalContainerdRepository),
-                containerdRepository, target.controlPlane() ? RecipeBuildProperties.aotConfig(recipe.data()) : null));
+                        modules, source(services.getExec(), rootDir, output), passThrough, useLocalContainerdRepository),
+                containerdRepository, RecipeBuildProperties.aotConfig(recipe.data())));
         arguments.add(rootDir.toString());
         return arguments;
     }
