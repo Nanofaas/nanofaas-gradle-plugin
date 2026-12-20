@@ -58,8 +58,8 @@ and supports pinning multiple components in a platform BOM.
 This source tree accepts only Gradle distribution recipes with `schemaVersion: 3`.
 To migrate a v1 or v2 recipe, update the version and run `validateRecipe`.
 Run mixed recipes from the platform checkout. For historical builds, use
-the original plugin and checkout. Catalogs, module descriptors and native
-Rust recipes keep their own versions.
+the original plugin and checkout. Catalogs and module descriptors keep
+their own versions.
 
 Version 3 permits a server, functions,
 services or a combination. It requires work and a matching server for a CLI.
