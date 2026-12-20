@@ -93,10 +93,14 @@
       "type": "string",
       "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*(?![\\s\\S])"
     },
+    "cargoPackageName": {
+      "type": "string",
+      "pattern": "^[\\p{L}\\p{Nl}_][\\p{L}\\p{Nl}\\p{M}\\p{Nd}\\p{Pc}-]*(?![\\s\\S])"
+    },
     "rustModuleSource": {
       "allOf": [
         {"$ref": "#/$defs/moduleSource"},
-        {"if": {"type": "object"}, "then": {"properties": {"package": {"$ref": "#/$defs/slug"}}}}
+        {"if": {"type": "object", "required": ["registry"]}, "then": {"properties": {"package": {"$ref": "#/$defs/slug"}}}}
       ]
     },
     "javaModuleSource": {
@@ -123,7 +127,7 @@
               "pattern": "^(?!/)(?![A-Za-z]:[\\\\/])",
               "not": {"pattern": "[\\u0000\\n\\r]"}
             },
-            "package": {"$ref": "#/$defs/slug"},
+            "package": {"$ref": "#/$defs/cargoPackageName"},
             "version": {"$ref": "#/$defs/moduleVersion"}
           }
         },

@@ -333,10 +333,12 @@ class RecipeReaderTest {
     @ParameterizedTest
     @ValueSource(strings = {
             "rust|path: ../addon, package: invalid:package",
+            "rust|path: ../addon, package: 2addon",
             "rust|path: ../addon, unexpected: value",
             "jvm|path: ../addon, package: org.example:addon",
             "rust|git: https://example.org/addon.git, rev: '0123456789012345678901234567890123456789', package: addon",
-            "rust|registry: company, package: invalid:package"
+            "rust|registry: company, package: invalid:package",
+            "rust|registry: company, package: custom_queue"
     })
     void rejectsUnsupportedModuleSourceFields(String fixture) throws IOException {
         String[] parts = fixture.split("\\|", 2);
@@ -353,20 +355,21 @@ class RecipeReaderTest {
                 .hasMessageContaining("modules");
     }
 
-    @Test
-    void acceptsExplicitRustModuleSourcesAlongsideLegacyIds() throws IOException {
+    @ParameterizedTest
+    @ValueSource(strings = {"nanofaas-custom-queue", "custom_queue", "Mixed_Case", "école"})
+    void acceptsExplicitRustModuleSourcesAlongsideLegacyIds(String packageName) throws IOException {
         Path file = write("""
                 schemaVersion: 3
                 name: demo
                 controlPlane:
                   modules:
                     - async-queue
-                    - {id: async-queue, path: ../addon, package: nanofaas-custom-queue, version: "2.3.1"}
+                    - {id: async-queue, path: ../addon, package: %s, version: "2.3.1"}
                     - {id: git-addon, git: https://example.org/addon.git, rev: 0123456789012345678901234567890123456789, subdir: platform/addon, version: "1.4.0"}
                     - {id: ssh-addon, git: ssh://git@example.org/ssh-addon.git, rev: 0123456789012345678901234567890123456789, version: "1.0.0"}
                     - {id: registry-addon, registry: company, package: nanofaas-addon, version: "1.2.0"}
                   build: {mode: rust}
-                """);
+                """.formatted(packageName));
 
         JsonNode modules = new RecipeReader().read(file, null).data().at("/controlPlane/modules");
 
@@ -374,7 +377,7 @@ class RecipeReaderTest {
         assertThat(modules.get(0).asText()).isEqualTo("async-queue");
         assertThat(modules.get(1).path("path").asText()).isEqualTo("../addon");
         assertThat(modules.get(1).path("id").asText()).isEqualTo("async-queue");
-        assertThat(modules.get(1).path("package").asText()).isEqualTo("nanofaas-custom-queue");
+        assertThat(modules.get(1).path("package").asText()).isEqualTo(packageName);
         assertThat(modules.get(1).path("version").asText()).isEqualTo("2.3.1");
         assertThat(modules.get(2).path("subdir").asText()).isEqualTo("platform/addon");
         assertThat(modules.get(3).path("git").asText()).isEqualTo("ssh://git@example.org/ssh-addon.git");
