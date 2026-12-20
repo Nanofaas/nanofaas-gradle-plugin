@@ -832,53 +832,41 @@ class RecipePluginTest {
         assertThat(projectDir.resolve("recipe.yaml")).isRegularFile();
     }
 
-    @Test
-    void reusesAnOutputHoldingALegacyReport() throws IOException {
-        recipe(HEADER + CP_JVM);
-        Path legacy = Files.createDirectories(outsideDir.resolve("legacy"));
-        Files.writeString(legacy.resolve("distribution.json"), legacyReport().toPrettyString());
-        Files.writeString(Files.createDirectories(legacy.resolve("control-plane")).resolve("stale.txt"), "old");
-
-        run("assembleRecipe", "-Precipe=recipe.yaml", docker(), output(legacy));
-
-        assertThat(legacy.resolve("control-plane/stale.txt")).doesNotExist();
-        assertThat(legacy.resolve(".nanofaas-recipe-output")).isRegularFile();
-    }
-
-    /** Complete report emitted by the v1 writer for HEADER + CP_JVM in this fixture (no Git repository). */
-    private JsonNode legacyReport() throws IOException {
-        return new ObjectMapper().readTree("""
+    private ObjectNode currentReport() throws IOException {
+        return (ObjectNode) new ObjectMapper().readTree("""
                 {
-                  "schemaVersion": 1,
+                  "schemaVersion": 2,
                   "recipe": {"name": "demo", "sha256": "%s"},
                   "tag": "local",
                   "source": null,
                   "modules": [],
-                  "components": [{"name": "control-plane", "sdk": "java", "mode": "jvm",
+                  "components": [{"name": "control-plane", "sdk": "java", "mode": "jvm", "kind": "control-plane",
                                   "artifact": "control-plane/", "image": null}]
                 }
                 """.formatted(sha256(projectDir.resolve("recipe.yaml"))));
     }
 
     @Test
-    void incompleteLegacyReportsDoNotAuthorizeDeletion() throws IOException {
+    void unsupportedOrIncompleteReportsMustPreserveUserFiles() throws IOException {
         recipe(HEADER + CP_JVM);
         Path out = Files.createDirectories(outsideDir.resolve("incomplete-report"));
-        Files.writeString(out.resolve("keep.txt"), "user data");
+        Files.writeString(Files.createDirectories(out.resolve("control-plane")).resolve("keep.txt"), "user data");
         List<JsonNode> invalid = new ArrayList<>();
-        invalid.add(new ObjectMapper().readTree("{\"schemaVersion\":1,\"recipe\":{\"name\":\"\"}}"));
+        ObjectNode obsolete = currentReport().put("schemaVersion", 1);
+        ((ObjectNode) obsolete.at("/components/0")).remove("kind");
+        invalid.add(obsolete);
         for (String field : List.of("recipe", "tag", "source", "modules", "components")) {
-            ObjectNode report = (ObjectNode) legacyReport();
+            ObjectNode report = currentReport();
             report.remove(field);
             invalid.add(report);
         }
-        ObjectNode wrongVersion = (ObjectNode) legacyReport();
-        wrongVersion.put("schemaVersion", "1");
+        ObjectNode wrongVersion = currentReport();
+        wrongVersion.put("schemaVersion", "2");
         invalid.add(wrongVersion);
-        ObjectNode incompleteComponent = (ObjectNode) legacyReport();
+        ObjectNode incompleteComponent = currentReport();
         ((ObjectNode) incompleteComponent.at("/components/0")).remove("artifact");
         invalid.add(incompleteComponent);
-        ObjectNode incompleteImage = (ObjectNode) legacyReport();
+        ObjectNode incompleteImage = currentReport();
         ((ObjectNode) incompleteImage.at("/components/0")).putObject("image")
                 .put("reference", "nanofaas/demo/control-plane:local");
         invalid.add(incompleteImage);
@@ -888,7 +876,7 @@ class RecipePluginTest {
             Files.writeString(out.resolve("distribution.json"), contents);
             assertThat(fails("assembleRecipe", "-Precipe=recipe.yaml", docker(), output(out)))
                     .contains("is not empty and holds no recipe output");
-            assertThat(out.resolve("keep.txt")).hasContent("user data");
+            assertThat(out.resolve("control-plane/keep.txt")).hasContent("user data");
             assertThat(out.resolve("distribution.json")).hasContent(contents);
         }
     }
@@ -915,14 +903,13 @@ class RecipePluginTest {
     @Test
     void reusesOutputsHoldingACompleteV2OrPublishedReport() throws IOException {
         recipe(HEADER + CP_JVM);
-        ObjectNode v2 = (ObjectNode) legacyReport();
-        v2.put("schemaVersion", 2);
-        ((ObjectNode) v2.at("/components/0")).put("kind", "control-plane").putObject("image")
+        ObjectNode v2 = currentReport();
+        ((ObjectNode) v2.at("/components/0")).putObject("image")
                 .put("reference", "nanofaas/demo/control-plane:local").put("status", "built").put("id", "sha256:" + hex64('a'));
-        ObjectNode published = (ObjectNode) legacyReport();
+        ObjectNode published = currentReport();
         ((ObjectNode) published.at("/components/0")).putObject("image")
                 .put("reference", "nanofaas/demo/control-plane:local").put("status", "published")
-                .put("digest", "sha256:" + hex64('b'));
+                .put("id", "sha256:" + hex64('a')).put("digest", "sha256:" + hex64('b'));
 
         for (Map.Entry<String, JsonNode> report : Map.of("v2", (JsonNode) v2, "published", published).entrySet()) {
             Path out = Files.createDirectories(outsideDir.resolve("reuse-" + report.getKey()));
@@ -940,28 +927,27 @@ class RecipePluginTest {
     void malformedReportsDoNotAuthorizeDeletion() throws IOException {
         recipe(HEADER + CP_JVM);
         Path out = Files.createDirectories(outsideDir.resolve("malformed-report"));
-        Files.writeString(out.resolve("keep.txt"), "user data");
+        Files.writeString(Files.createDirectories(out.resolve("control-plane")).resolve("keep.txt"), "user data");
         List<JsonNode> invalid = new ArrayList<>();
-        ObjectNode noHash = (ObjectNode) legacyReport();
+        ObjectNode noHash = currentReport();
         ((ObjectNode) noHash.get("recipe")).remove("sha256");
         invalid.add(noHash);
-        ObjectNode badSource = (ObjectNode) legacyReport();
+        ObjectNode badSource = currentReport();
         badSource.putObject("source").put("revision", "abc").put("dirty", false);
         invalid.add(badSource);
-        ObjectNode badModule = (ObjectNode) legacyReport();
+        ObjectNode badModule = currentReport();
         badModule.putArray("modules").add("Not A Slug");
         invalid.add(badModule);
-        ObjectNode noComponents = (ObjectNode) legacyReport();
+        ObjectNode noComponents = currentReport();
         noComponents.putArray("components");
         invalid.add(noComponents);
-        ObjectNode v2WithoutId = (ObjectNode) legacyReport();
-        v2WithoutId.put("schemaVersion", 2);
-        ((ObjectNode) v2WithoutId.at("/components/0")).put("kind", "control-plane").putObject("image")
+        ObjectNode v2WithoutId = currentReport();
+        ((ObjectNode) v2WithoutId.at("/components/0")).putObject("image")
                 .put("reference", "nanofaas/demo/control-plane:local").put("status", "built");
         invalid.add(v2WithoutId);
-        ObjectNode publishedWithoutDigest = (ObjectNode) legacyReport();
+        ObjectNode publishedWithoutDigest = currentReport();
         ((ObjectNode) publishedWithoutDigest.at("/components/0")).putObject("image")
-                .put("reference", "nanofaas/demo/control-plane:local").put("status", "published");
+                .put("reference", "nanofaas/demo/control-plane:local").put("status", "published").put("id", "sha256:" + hex64('a'));
         invalid.add(publishedWithoutDigest);
 
         for (JsonNode report : invalid) {
@@ -969,7 +955,7 @@ class RecipePluginTest {
             Files.writeString(out.resolve("distribution.json"), contents);
             assertThat(fails("assembleRecipe", "-Precipe=recipe.yaml", docker(), output(out)))
                     .contains("is not empty and holds no recipe output");
-            assertThat(out.resolve("keep.txt")).hasContent("user data");
+            assertThat(out.resolve("control-plane/keep.txt")).hasContent("user data");
             assertThat(out.resolve("distribution.json")).hasContent(contents);
         }
     }
@@ -1364,7 +1350,7 @@ class RecipePluginTest {
     void aCopiedReportDoesNotMakeADirectoryOwned() throws IOException {
         recipe(HEADER + CP_JVM);
         Path evidence = Files.createDirectories(outsideDir.resolve("evidence"));
-        String report = legacyReport().toPrettyString();
+        String report = currentReport().toPrettyString();
         Files.writeString(evidence.resolve("distribution.json"), report);
         Files.writeString(evidence.resolve("soak-metrics.csv"), "user data");
 
