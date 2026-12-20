@@ -349,11 +349,17 @@ class RecipePluginTest {
     }
 
     @Test
-    void rustSettingsLeaveNativeRecipeToTheWrapper() throws IOException {
+    void rustSettingsRejectRetiredNativeRecipe() throws IOException {
         write("gradle.properties", "nanofaasRole=rust\n");
-        write("build.gradle", "tasks.register('assembleRecipeCli') { doLast { println 'native wrapper owns CLI' } }");
-        recipe("kind: nanofaas-rust\nmodules: []\n");
-        assertThat(run("assembleRecipeCli", "-Precipe=recipe.yaml").getOutput()).contains("native wrapper owns CLI");
+        recipe("""
+                kind: nanofaas-rust
+                schemaVersion: 1
+                name: demo
+                controlPlane: {modules: [], profile: dev, cli: true}
+                """);
+
+        assertThat(fails("assembleRecipeCli", "-Precipe=recipe.yaml"))
+                .contains("Only schemaVersion: 3 is supported");
     }
 
     @Test

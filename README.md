@@ -129,9 +129,8 @@ Rust pin must match `workspace.package.version` in `Cargo.toml`. Pinned Rust
 builds write Cargo outputs to the platform's `build/recipe-cargo/<revision>`.
 Component-only builds do not need a BOM. `-PnanofaasSdksDir` is supported for
 standalone Java composites whose resolved SDK matches the pin. Local overrides
-block publication. In the Rust checkout, native `kind: nanofaas-rust` recipes
-delegate to xtask even when the plugin is loaded. Cargo remains usable
-directly.
+block publication. The Rust checkout uses v3 distribution recipes with Gradle.
+Direct Cargo and xtask builds use explicit module selectors.
 
 Starting with 0.1.12, for a Java server with the built-in
 `containerd-deployment-provider`, pass
@@ -449,7 +448,8 @@ controlPlane:
       version: "1.2.0"
 ```
 
-Local paths are relative to the recipe file. Git revisions are full lowercase
+Local paths are relative to the recipe file. A local Rust source can specify
+`package` to validate the crate name in its Cargo manifest. Git revisions are full lowercase
 40-character commit IDs; Git URLs cannot contain a query, fragment or password.
 SSH URLs may use the `git` user, for example `ssh://git@example.org/team/module.git`.
 Keep registry credentials in Cargo configuration or the build environment, not
@@ -458,6 +458,7 @@ in the recipe. A module object requires an exact `version`.
 `validateRecipe` sends the full ordered source list to `xtask modules validate`
 when any object is present. `assembleRecipe` always asks `xtask build --verify`
 to run required core and selected-module checks before producing an artifact.
+`assembleRecipeCli` uses the same module selection with `xtask build --cli --verify`.
 To validate Gradle-to-xtask transport against a partial Rust checkout containing
 only `platform/core` and `platform/modules/async-queue`, run this from the plugin
 checkout after providing its path:

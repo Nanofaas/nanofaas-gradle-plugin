@@ -47,9 +47,8 @@ public final class ControlPlaneModulesPlugin implements Plugin<Settings> {
     public void apply(Settings settings) {
         Path modulesRoot = settings.getSettingsDir().toPath().resolve("platform/modules");
         RecipeRole role = RecipeRole.of(settings);
-        RecipeReader.Document recipe = readRecipe(settings, role);
-        if (recipe == null && (role == RecipeRole.SDKS || role == RecipeRole.RUST
-                && settings.getStartParameter().getProjectProperties().containsKey(RECIPE_PROPERTY))) {
+        RecipeReader.Document recipe = readRecipe(settings);
+        if (recipe == null && role == RecipeRole.SDKS) {
             return;
         }
         boolean cliOnly = RecipeRole.cliOnly(settings);
@@ -139,7 +138,7 @@ public final class ControlPlaneModulesPlugin implements Plugin<Settings> {
         return file;
     }
 
-    private static RecipeReader.Document readRecipe(Settings settings, RecipeRole role) {
+    private static RecipeReader.Document readRecipe(Settings settings) {
         Map<String, String> properties = settings.getStartParameter().getProjectProperties();
         String file = properties.get(RECIPE_PROPERTY);
         String tag = properties.get(RECIPE_TAG_PROPERTY);
@@ -150,7 +149,7 @@ public final class ControlPlaneModulesPlugin implements Plugin<Settings> {
             return null;
         }
         Path path = settings.getSettingsDir().toPath().resolve(file).normalize();
-        return new RecipeReader().read(path, tag, role == RecipeRole.RUST);
+        return new RecipeReader().read(path, tag);
     }
 
     /** With a recipe, its module list is the only composition source: no selector, no environment. */
