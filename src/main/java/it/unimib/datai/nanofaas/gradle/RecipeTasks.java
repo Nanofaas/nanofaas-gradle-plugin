@@ -261,7 +261,7 @@ final class RecipeTasks {
                 if (target.rustControlPlane() && !needsImageBuilder) {
                     continue;
                 }
-                String problem = hostProblem(System.getProperty("os.name"), target, recipe.declaredVersion());
+                String problem = hostProblem(System.getProperty("os.name"), target);
                 if (problem == null) {
                     problem = RecipeBuildx.platformProblem(System.getProperty("os.arch"), platforms, target);
                 }
@@ -331,7 +331,7 @@ final class RecipeTasks {
     }
 
     /** GraalVM cannot cross-compile: a host-built executable is copied as-is into a Linux image. The container builder is Linux. */
-    static String hostProblem(String osName, Target target, int declaredVersion) {
+    static String hostProblem(String osName, Target target) {
         if (target.rustControlPlane()) {
             return target.image() != null && !osName.startsWith("Linux")
                     ? "a Rust control-plane image needs a Linux build host" : null;
@@ -340,8 +340,7 @@ final class RecipeTasks {
             return null;
         }
         return "a native image needs a Linux host, but the executable would be compiled on " + osName
-                + (declaredVersion >= 2 ? "; use build.builder: container"
-                        : " (build.builder: container needs schemaVersion: 2)");
+                + "; use build.builder: container";
     }
 
     private static List<String> jvmArgs(JsonNode component) {

@@ -6,9 +6,63 @@
   "required": ["schemaVersion", "name"],
   "properties": {
     "schemaVersion": {"const": 3},
-    "name": {"$ref": "recipe-v2.schema.json#/$defs/slug"},
-    "registry": {"$ref": "recipe-v2.schema.json#/properties/registry"},
-    "controlPlane": {"$ref": "recipe-v2.schema.json#/properties/controlPlane"},
+    "name": {"$ref": "#/$defs/slug"},
+    "registry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repository", "tag"],
+      "properties": {
+        "repository": {
+          "description": "Registry host and optional path, without URL scheme, image name or tag (e.g. ghcr.io/my-org).",
+          "type": "string",
+          "pattern": "^[a-z0-9]+(?:[.-][a-z0-9]+)*(?::[0-9]+)?(?:/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*(?![\\s\\S])"
+        },
+        "tag": {"$ref": "#/$defs/tag"},
+        "platforms": {
+          "description": "Platforms of every image. Selects the docker buildx path: images are built for each platform, and only publishRecipe pushes them (see docs/recipes.md).",
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {"enum": ["linux/amd64", "linux/arm64"]}
+        },
+        "provenance": {
+          "description": "Attach BuildKit provenance (mode=max) to every image. Needs platforms.",
+          "type": "boolean"
+        }
+      },
+      "if": {"required": ["provenance"], "properties": {"provenance": {"const": true}}},
+      "then": {"required": ["platforms"]}
+    },
+    "controlPlane": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["modules", "build"],
+      "properties": {
+        "modules": {
+          "description": "Exact optional module selection; [] selects only the core.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": {"$ref": "#/$defs/moduleSource"}
+        },
+        "build": {"$ref": "#/$defs/controlPlaneBuild"},
+        "jvm": {"$ref": "#/$defs/jvm"},
+        "container": {"$ref": "#/$defs/container"},
+        "config": {
+          "description": "Spring configuration written to config/recipe.yaml; not validated property by property.",
+          "type": "object"
+        },
+        "args": {"$ref": "#/$defs/rustArgs"}
+      },
+      "$ref": "#/$defs/nativeHasNoJvm",
+      "allOf": [
+        {"$ref": "#/$defs/rustHasNoJavaFields"},
+        {
+          "if": {"required": ["build"], "properties": {"build": {"required": ["mode"], "properties": {"mode": {"const": "rust"}}}}},
+          "then": {"properties": {"modules": {"items": {"$ref": "#/$defs/rustModuleSource"}}}},
+          "else": {"properties": {"modules": {"items": {"$ref": "#/$defs/javaModuleSource"}}}}
+        }
+      ]
+    },
     "cli": {
       "type": "object",
       "additionalProperties": false,
@@ -35,10 +89,190 @@
   "then": {"properties": {"cli": {"properties": {"build": {"properties": {"mode": {"const": "rust"}}}}}}},
   "else": {"properties": {"cli": {"properties": {"build": {"properties": {"mode": {"const": "jvm"}}}}}}},
   "$defs": {
+    "slug": {
+      "type": "string",
+      "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*(?![\\s\\S])"
+    },
+    "rustModuleSource": {
+      "allOf": [
+        {"$ref": "#/$defs/moduleSource"},
+        {"if": {"type": "object"}, "then": {"properties": {"package": {"$ref": "#/$defs/slug"}}}}
+      ]
+    },
+    "javaModuleSource": {
+      "allOf": [
+        {"$ref": "#/$defs/moduleSource"},
+        {"if": {"type": "object"}, "then": {"properties": {
+          "package": {"type": "string", "pattern": "^[A-Za-z0-9_-]+(?:[.][A-Za-z0-9_-]+)*:[A-Za-z0-9_-]+(?:[.][A-Za-z0-9_-]+)*$"}
+        }}}
+      ]
+    },
+    "moduleSource": {
+      "description": "A conventional local module ID, or an explicitly sourced module.",
+      "oneOf": [
+        {"$ref": "#/$defs/slug"},
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "path", "version"],
+          "properties": {
+            "id": {"$ref": "#/$defs/slug"},
+            "path": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "^(?!/)(?![A-Za-z]:[\\\\/])",
+              "not": {"pattern": "[\\u0000\\n\\r]"}
+            },
+            "version": {"$ref": "#/$defs/moduleVersion"}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "git", "rev", "version"],
+          "properties": {
+            "id": {"$ref": "#/$defs/slug"},
+            "git": {
+              "type": "string",
+              "format": "uri",
+              "minLength": 1,
+              "pattern": "^(?![A-Za-z][A-Za-z0-9+.-]*://[^/?#]*:[^/?#]*@)(?![^?#]*[?#])"
+            },
+            "rev": {"type": "string", "pattern": "^[0-9a-f]{40}(?![\\s\\S])"},
+            "subdir": {"type": "string", "minLength": 1, "not": {"pattern": "[\\u0000\\n\\r]"}},
+            "version": {"$ref": "#/$defs/moduleVersion"}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "registry", "package", "version"],
+          "properties": {
+            "id": {"$ref": "#/$defs/slug"},
+            "registry": {"type": "string", "minLength": 1},
+            "package": {"type": "string", "minLength": 1},
+            "version": {"$ref": "#/$defs/moduleVersion"}
+          }
+        }
+      ]
+    },
+    "moduleVersion": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+(?:-[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?(?![\\s\\S])"
+    },
+    "tag": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}(?![\\s\\S])"
+    },
+    "native": {
+      "description": "native-image options of this component; omitted fields keep -O3, the serial collector, no monitoring and Native Image's default maximum heap.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "optimization": {"enum": ["s", "0", "1", "2", "3", 0, 1, 2, 3]},
+        "gc": {"description": "G1 needs Oracle GraalVM; it also enables jfr.", "enum": ["serial", "G1"]},
+        "monitoring": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {"enum": ["all", "heapdump", "jfr", "jvmstat", "jmxserver", "jmxclient", "threaddump", "nmt", "jcmd"]}
+        },
+        "maxHeap": {
+          "description": "Default maximum heap baked into the image (-R:MaxHeapSize), e.g. 64m; nothing is passed at run time.",
+          "type": "string",
+          "pattern": "^[1-9][0-9]*[mg](?![\\s\\S])"
+        }
+      }
+    },
+    "nativeOptionsNeedNativeMode": {
+      "if": {"required": ["mode"], "properties": {"mode": {"const": "jvm"}}},
+      "then": {"properties": {"native": false, "builder": false}}
+    },
+    "javaBuild": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode"],
+      "properties": {
+        "mode": {"enum": ["jvm", "native"]},
+        "native": {"$ref": "#/$defs/native"},
+        "builder": {"description": "Where a native component compiles: host (default) or container (tools/native-java/Dockerfile's builder).", "enum": ["host", "container"]}
+      },
+      "$ref": "#/$defs/nativeOptionsNeedNativeMode"
+    },
+    "controlPlaneBuild": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode"],
+      "properties": {
+        "mode": {"enum": ["jvm", "native", "rust"]},
+        "profile": {"description": "Rust build profile; the task layer defaults it to release.", "enum": ["dev", "release"]},
+        "native": {"$ref": "#/$defs/native"},
+        "variant": {"description": "Label written to nanofaas-build.properties; needs the build-metadata module.", "$ref": "#/$defs/slug"},
+        "builder": {"description": "Where a native component compiles: host (default) or container (tools/native-java/Dockerfile's builder).", "enum": ["host", "container"]}
+      },
+      "$ref": "#/$defs/nativeOptionsNeedNativeMode",
+      "allOf": [
+        {
+          "if": {"required": ["mode"], "properties": {"mode": {"enum": ["jvm", "native"]}}},
+          "then": {"properties": {"profile": false}}
+        },
+        {
+          "if": {"required": ["mode"], "properties": {"mode": {"const": "rust"}}},
+          "then": {"properties": {"native": false, "variant": false, "builder": false}}
+        }
+      ]
+    },
+    "jvm": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["args"],
+      "properties": {
+        "args": {
+          "description": "JVM options of the produced component, one option per item; spaces and quotes are preserved.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "not": {"pattern": "[\\u0000\\n\\r]"}
+          }
+        }
+      }
+    },
+    "container": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["image"],
+      "properties": {
+        "image": {"$ref": "#/$defs/slug"}
+      }
+    },
+    "nativeHasNoJvm": {
+      "if": {
+        "required": ["build"],
+        "properties": {"build": {"required": ["mode"], "properties": {"mode": {"const": "native"}}}}
+      },
+      "then": {"properties": {"jvm": false}}
+    },
+    "rustArgs": {
+      "description": "Exact arguments passed to the Rust control plane; spaces are preserved and the empty string is a discrete argument.",
+      "type": "array",
+      "items": {
+        "type": "string",
+        "not": {"pattern": "[\\u0000\\n\\r]"}
+      }
+    },
+    "rustHasNoJavaFields": {
+      "if": {
+        "required": ["build"],
+        "properties": {"build": {"required": ["mode"], "properties": {"mode": {"const": "rust"}}}}
+      },
+      "then": {"properties": {"jvm": false, "config": false}},
+      "else": {"properties": {"args": false}}
+    },
     "origin": {
       "type": "object",
       "required": ["version"],
-      "properties": {"version": {"$ref": "recipe-v2.schema.json#/$defs/moduleVersion"}},
+      "properties": {"version": {"$ref": "#/$defs/moduleVersion"}},
       "oneOf": [
         {
           "required": ["path"],
@@ -61,22 +295,22 @@
       "additionalProperties": false,
       "required": ["name", "sdk"],
       "properties": {
-        "name": {"$ref": "recipe-v2.schema.json#/$defs/slug"},
+        "name": {"$ref": "#/$defs/slug"},
         "sdk": {"type": "string"},
-        "sdkEntry": {"$ref": "recipe-v2.schema.json#/$defs/slug"},
+        "sdkEntry": {"$ref": "#/$defs/slug"},
         "source": {"$ref": "#/$defs/origin", "unevaluatedProperties": false},
         "sdkSource": {
           "$ref": "#/$defs/origin",
           "required": ["id"],
-          "properties": {"id": {"$ref": "recipe-v2.schema.json#/$defs/slug"}},
+          "properties": {"id": {"$ref": "#/$defs/slug"}},
           "unevaluatedProperties": false
         },
-        "build": {"$ref": "recipe-v2.schema.json#/$defs/javaBuild"},
-        "jvm": {"$ref": "recipe-v2.schema.json#/$defs/jvm"},
-        "container": {"$ref": "recipe-v2.schema.json#/$defs/container"}
+        "build": {"$ref": "#/$defs/javaBuild"},
+        "jvm": {"$ref": "#/$defs/jvm"},
+        "container": {"$ref": "#/$defs/container"}
       },
       "allOf": [
-        {"$ref": "recipe-v2.schema.json#/$defs/nativeHasNoJvm"},
+        {"$ref": "#/$defs/nativeHasNoJvm"},
         {
           "if": {"required": ["sdkEntry"]},
           "then": {"properties": {"sdk": {"const": "dockerfile"}, "source": false, "sdkSource": false}}
@@ -88,11 +322,11 @@
     },
     "function": {
       "$ref": "#/$defs/component",
-      "properties": {"sdk": {"$ref": "recipe-v2.schema.json#/$defs/function/properties/sdk"}}
+      "properties": {"sdk": {"enum": ["java", "java-lite", "python", "javascript", "go", "bash", "rust"]}}
     },
     "service": {
       "$ref": "#/$defs/component",
-      "properties": {"sdk": {"$ref": "recipe-v2.schema.json#/$defs/service/properties/sdk"}}
+      "properties": {"sdk": {"enum": ["java", "dockerfile"]}}
     }
   }
 }

@@ -17,7 +17,7 @@ fi
 plugin_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 source_root=$(CDPATH= cd -- "$1" && pwd -P)
 test -f "$source_root/xtask/Cargo.toml" || { echo "Missing xtask/Cargo.toml: $source_root" >&2; exit 1; }
-test -d "$source_root/platform/core" || { echo "Missing platform/core: $source_root" >&2; exit 1; }
+test -d "$source_root/platform/control-plane/core" || { echo "Missing platform/control-plane/core: $source_root" >&2; exit 1; }
 test -f "$source_root/platform/modules/async-queue/Cargo.toml" \
     || { echo "Missing async-queue manifest: $source_root/platform/modules/async-queue" >&2; exit 1; }
 
@@ -95,7 +95,7 @@ shutil.copytree(Path(sys.argv[1]), Path(sys.argv[2]),
 # Keep the clone bound to the same core API after moving it outside the checkout.
 manifest = Path(sys.argv[2]) / "Cargo.toml"
 manifest.write_text(manifest.read_text().replace(
-    '"../../core/core-api"', '"../partial-rust/platform/core/core-api"'))
+    '"../../control-plane/core/core-api"', '"../partial-rust/platform/control-plane/core/core-api"'))
 descriptor = Path(sys.argv[2]) / "module.properties"
 contents = descriptor.read_text().replace("schemaVersion=1\n", "schemaVersion=2\n")
 descriptor.write_text(contents + f"requires.core=>={sys.argv[3]}\n")
@@ -121,7 +121,7 @@ write_recipe() {
     recipe_name=$1
     modules_yaml=$2
     cat > "$temp_root/$recipe_name.yaml" <<EOF
-schemaVersion: 2
+schemaVersion: 3
 name: $recipe_name
 controlPlane:
   modules: $modules_yaml
@@ -132,7 +132,7 @@ EOF
 write_recipe verify-core '[]'
 write_recipe verify-async '[async-queue]'
 cat > "$temp_root/verify-same-name.yaml" <<EOF
-schemaVersion: 2
+schemaVersion: 3
 name: verify-same-name
 controlPlane:
   modules:
