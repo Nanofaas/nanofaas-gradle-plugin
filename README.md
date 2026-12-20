@@ -600,7 +600,10 @@ Maven repository and applies the settings plugin without TestKit's injected clas
 ## CI and publishing to the Gradle Plugin Portal
 
 [The workflow](.github/workflows/ci.yml) runs `build`, `validatePlugins`, local Maven
-publication and a consumer smoke build on main pushes, pull requests and `v*` tags.
+publication and a consumer smoke build for code changes. Documentation-only
+edits use the shared documentation check. On `main`, CI can reuse a successful
+pull request check for identical merge inputs. When evidence is missing the
+checks run again. Every `v*` tag requires full verification.
 Only version tags publish to the Portal, after verification succeeds.
 
 One-time setup:

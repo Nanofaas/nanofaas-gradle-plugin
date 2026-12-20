@@ -1,4 +1,5 @@
 name: Gradle plugin CI
+run-name: CI ${{ github.sha }}
 
 on:
   push:
@@ -21,11 +22,21 @@ defaults:
 
 jobs:
   verify:
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check documentation and prior verification
+        id: scope
+        uses: Nanofaas/.github/actions/ci-scope@2367e959e1472d421f33510030565e70b62275d5
       - uses: actions/setup-java@dd06d9cba3e5552c54d9f8ea23572deb30010f7c # v6.0.0
+        if: &verify steps.scope.outputs.scope == 'run' || steps.scope.outputs.scope == 'full'
         with:
           distribution: temurin
           java-version: '25'
@@ -39,16 +50,33 @@ jobs:
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           [[ "$RELEASE_TAG" == "v$version" ]]
       - name: Build, test and validate publications
+        id: build
+        if: *verify
         run: ./gradlew --no-daemon --console=plain build validatePlugins publishToMavenLocal
       - name: Consume the published plugin marker
+        id: smoke
+        if: *verify
         run: ./gradlew --no-daemon --console=plain -p examples/smoke help
       - name: Upload test reports
-        if: always()
+        if: always() && steps.build.outcome != 'skipped'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: plugin-test-reports
           path: build/reports/tests/test/
           retention-days: 14
+      - name: Require planned checks and full release verification
+        if: always()
+        env:
+          SCOPE: ${{ steps.scope.outputs.scope }}
+          TAG: ${{ startsWith(github.ref, 'refs/tags/') }}
+          BUILD: ${{ steps.build.outcome }}
+          SMOKE: ${{ steps.smoke.outcome }}
+        run: |
+          case "$TAG:$SCOPE" in
+            false:docs|false:reused) [[ "$BUILD" == skipped && "$SMOKE" == skipped ]] ;;
+            false:run|false:full|true:full) [[ "$BUILD" == success && "$SMOKE" == success ]] ;;
+            *) exit 1 ;;
+          esac
 
   publish:
     if: startsWith(github.ref, 'refs/tags/v')
