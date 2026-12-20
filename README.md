@@ -55,7 +55,13 @@ and supports pinning multiple components in a platform BOM.
 | `sdks` | The SDK build owns its lifecycle. No distribution tasks. |
 | Unset | Legacy Java monorepo. Pass `-PnanofaasRustDir` for a Rust control plane. |
 
-Versions 1 and 2 retain their schemas. Version 3 permits a server, functions,
+This source tree accepts only Gradle distribution recipes with `schemaVersion: 3`.
+To migrate a v1 or v2 recipe, update the version and run `validateRecipe`.
+Run mixed recipes from the platform checkout. For historical builds, use
+the original plugin and checkout. Catalogs, module descriptors and native
+Rust recipes keep their own versions.
+
+Version 3 permits a server, functions,
 services or a combination. It requires work and a matching server for a CLI.
 A Java CLI uses `cli.build.mode: jvm`, a Rust CLI uses `rust`.
 
@@ -229,8 +235,8 @@ Validating a recipe and building a JVM artifact need no Docker daemon or GraalVM
 Create `recipes/tutorial.yaml`:
 
 ```yaml
-# yaml-language-server: $schema=https://raw.githubusercontent.com/Nanofaas/nanofaas-gradle-plugin/v0.1.13/src/main/resources/recipes/recipe-v2.schema.json
-schemaVersion: 2
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Nanofaas/nanofaas-gradle-plugin/v0.1.13/src/main/resources/recipes/recipe-v3.schema.json
+schemaVersion: 3
 name: tutorial
 controlPlane:
   modules: []
@@ -258,7 +264,7 @@ in this recipe, so assembly does not invoke Docker.
 With a running Docker daemon, extend the recipe:
 
 ```yaml
-schemaVersion: 2
+schemaVersion: 3
 name: tutorial
 registry:
   repository: ghcr.io/YOUR-ORGANIZATION
@@ -290,7 +296,7 @@ The plugin uses the validated Java module selection and packages
 build images, functions, services or the control plane. Server platform checks
 still apply to validation and full assembly.
 
-To include the same ZIP in `assembleRecipe`, add this top-level field to a v2
+To include the same ZIP in `assembleRecipe`, add this top-level field to a v3
 Java recipe.
 
 ```yaml
@@ -318,7 +324,7 @@ Official servers and APIs use the core version. Each module owns its server,
 empty registration method.
 
 ```yaml
-schemaVersion: 2
+schemaVersion: 3
 name: fork
 controlPlane:
   build: {mode: jvm}
@@ -363,14 +369,14 @@ CLI contributions. Passing results from a previous run cannot satisfy either
 task. The report includes `coreVersion`, `requestedModules`, `effectiveModules`
 and `moduleSources` with each module's origin, version and revision.
 
-## Rust control plane in a mixed recipe (0.1.4)
+## Rust control plane
 
-Use `schemaVersion: 2` and `controlPlane.build.mode: rust`. The plugin
+Use `schemaVersion: 3` and `controlPlane.build.mode: rust`. The plugin
 delegates the exact module selection and build to the Rust checkout's
 `xtask`. Cargo and the Rust toolchain must be on the build host.
 
 When upgrading a legacy Java build from 0.1.12 or earlier, supply the Rust
-checkout explicitly. Keep the v2 recipe unchanged. The plugin no longer
+checkout explicitly. The plugin no longer
 searches sibling directories. Relative paths start at the Gradle project
 root. Select a clean checkout containing `xtask/Cargo.toml` and
 `scripts/stage-control-plane-rootfs.sh`.
@@ -384,7 +390,7 @@ The Rust role uses its own project root by default. A platform build
 resolves the Rust revision from its BOM unless given a local override.
 
 ```yaml
-schemaVersion: 2
+schemaVersion: 3
 name: rust-demo
 registry: {repository: "127.0.0.1:5000/nanofaas", tag: local-test}
 controlPlane:
@@ -548,10 +554,9 @@ The module build scripts supply their own compile and runtime dependencies.
 ## Repository boundary
 
 This repository owns the Java plugin, its tests and the
-[recipe v1](src/main/resources/recipes/recipe-v1.schema.json) and
-[recipe v2](src/main/resources/recipes/recipe-v2.schema.json) **JSON Schemas**.
-Schemas define allowed YAML fields and types. They are packaged in the plugin JAR
-and loaded locally; validation never downloads a schema. Version 1 remains supported.
+[recipe v3 JSON Schema](src/main/resources/recipes/recipe-v3.schema.json).
+The schema defines allowed YAML fields and types. The plugin loads it
+from its own JAR, so validation works offline.
 
 The plugin reads `deploy/recipes/Dockerfile.jvm` and
 `deploy/recipes/Dockerfile.native` from the consuming checkout for staged images.
