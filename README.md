@@ -48,8 +48,8 @@ role discovers implementations, using `catalog.yaml`.
 | `sdks` | The SDK build owns its lifecycle. No distribution tasks. |
 
 Use [recipe schema v3](src/main/resources/recipes/recipe-v3.schema.json) for Gradle
-distributions. Run mixed recipes from the platform checkout. Catalogs, module
-descriptors and native Rust recipes keep their own versions.
+distributions. Run mixed recipes from the platform checkout. Catalogs and module
+descriptors keep their own versions.
 
 For a nonempty output directory without the plugin's ownership marker, only a
 valid v2 `distribution.json` in a recognized assembly layout can establish ownership.
