@@ -168,9 +168,18 @@ excludes explicit `source` and `sdkSource` overrides.
 
 Only `publishRecipe` pushes. Role-based and v3 builds require a digest from
 the push itself. Missing evidence fails the task with `published-unverified`.
-Use the component Buildx workflow for multi-platform images.
-[Coordinated multi-platform publication](https://github.com/Nanofaas/nanofaas-gradle-plugin/issues/9)
-is still pending for platform recipes.
+For platform recipes with `registry.platforms`, the source build first
+assembles every selected component into the Buildx cache. Use a clean
+platform checkout and pinned sources. Only after checking all component
+reports does it delegate `publishRecipe` to each builder with images.
+No local Docker tag is pushed on this path.
+
+Check `distribution.json` for `publication: complete`, the original recipe
+hash, each published digest and the manifest digest for every requested
+platform. On failure, `publication: incomplete` retains the last verified
+receipts. Earlier registry writes cannot be rolled back. Inspect the registry
+for any unverified writes before retrying. The released 0.2.1 plugin still
+requires separate component publication for multi-platform images.
 
 ### Build a standalone native function in Docker
 
