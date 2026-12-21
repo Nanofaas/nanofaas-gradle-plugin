@@ -86,9 +86,6 @@ final class RecipePlatform {
                 prepare(temp, "functions");
             }
             if (publish) {
-                if (data.at("/registry/platforms").isArray()) {
-                    throw fail("Multi-platform publication requires the component buildx builder");
-                }
                 if (parts.stream().anyMatch(Part::local) || RecipeTasks.localInputs(project, data)) {
                     throw fail("publishRecipe refuses local sources or overrides");
                 }
@@ -112,9 +109,20 @@ final class RecipePlatform {
             RecipeOutput.claim(recipe.source(), output, root);
             ObjectNode combined = RecipeArtifacts.report(recipe, List.of(), List.of(),
                     RecipeArtifacts.source(exec, root, output), java.util.Map.of());
+            List<String> platforms = RecipeBuildx.platforms(data);
+            List<RecipePublication.Step> steps = new ArrayList<>();
             for (Part part : parts) {
                 delegate(part, cliOnly ? "assembleRecipeCli" : "assembleRecipe");
-                merge(part, combined, output);
+                JsonNode assembled = merge(part, combined, output);
+                if (publish && platforms != null) {
+                    steps.add(new RecipePublication.Step(assembled, part.output().resolve(RecipeArtifacts.REPORT), () -> {
+                        if (!recipe.sourceSha256().equals(RecipeRust.sha256(recipe.source()))
+                                || !assembled.at("/recipe/sha256").asText().equals(RecipeRust.sha256(part.input()))) {
+                            throw fail("Recipe changed before publication");
+                        }
+                        delegate(part, "publishRecipe");
+                    }));
+                }
             }
             if (publish) {
                 for (JsonNode component : combined.path("components")) {
@@ -128,12 +136,17 @@ final class RecipePlatform {
             for (Part part : parts) verifyInputs(part);
             if (architecture != null) {
                 combined.put("architecture", architecture);
-                verifyImages(combined);
+                if (platforms == null) verifyImages(combined);
             }
             if (data.has("registry") && (architecture != null || project.hasProperty("recipeRegistry"))) {
                 combined.put("registry", data.at("/registry/repository").asText());
             }
             Path report = output.resolve(RecipeArtifacts.REPORT);
+            if (publish && platforms != null) {
+                if (combined.at("/source/dirty").asBoolean(true)) throw fail("Expected a clean platform checkout");
+                RecipePublication.publish(report, combined, platforms, steps);
+                return;
+            }
             RecipeArtifacts.writeReport(report, combined);
             if (publish) {
                 RecipeArtifacts.publish(exec, project.getProviders().gradleProperty("recipeDocker").getOrElse("docker"), report);
@@ -296,7 +309,7 @@ final class RecipePlatform {
         verifyInputs(part);
     }
 
-    private void merge(Part part, ObjectNode combined, Path output) throws IOException {
+    private JsonNode merge(Part part, ObjectNode combined, Path output) throws IOException {
         Path report = part.output().resolve(RecipeArtifacts.REPORT);
         if (Files.isSymbolicLink(part.output()) || Files.isSymbolicLink(report)) throw fail("Unsafe builder output");
         JsonNode child = JSON.readTree(report.toFile());
@@ -341,6 +354,7 @@ final class RecipePlatform {
             copyFiles(part.output(), output, component, want);
             combined.withArray("components").add(component);
         }
+        return child;
     }
 
     private void verifyModules(JsonNode child, String role) {

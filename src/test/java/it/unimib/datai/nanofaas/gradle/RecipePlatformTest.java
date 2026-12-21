@@ -353,4 +353,85 @@ class RecipePlatformTest {
     void pinnedJavaMustMatchCoreVersion() throws Exception {
         assertThat(pinned("java", "2.0.0").buildAndFail().getOutput()).contains("version", "2.0.0", "1.0.0");
     }
+
+    private String pinnedBuilder(String role) throws Exception {
+        Path repo = root.resolve(role);
+        Files.writeString(repo.resolve("gradle.properties"), "nanofaasCoreVersion=1.0.0\n");
+        Files.writeString(repo.resolve("gradlew"), """
+                #!/usr/bin/env python3
+                import hashlib, json, subprocess, sys
+                from pathlib import Path
+                args = dict(a[2:].split('=', 1) for a in sys.argv if a.startswith('-P'))
+                root = Path.cwd()
+                role = args['nanofaasRole']
+                with (root.parents[3]/'calls').open('a') as log:
+                    print(role, sys.argv[1], file=log)
+                if sys.argv[1] == 'validateRecipe': sys.exit(0)
+                data = Path(args['recipe']).read_bytes()
+                recipe = json.loads(data)
+                out = Path(args['recipeOutput'])
+                out.mkdir(exist_ok=True)
+                def git(*args):
+                    return subprocess.check_output(['git', *args], text=True).strip()
+                source = dict(origin=git('config','remote.origin.url'), revision=git('rev-parse','HEAD'),
+                              version='1.0.0', local=False, dirty=False)
+                image = dict(reference='example/'+role+':test', status='built', platforms=recipe['registry']['platforms'])
+                if sys.argv[1] == 'publishRecipe':
+                    image.update(status='published', digest='sha256:'+'1'*64,
+                                 manifests={p:'sha256:'+str(i+2)*64 for i,p in enumerate(image['platforms'])})
+                component = dict(kind='service', name='worker', sdk='dockerfile', mode='container',
+                                 source=source, image=image, artifact=None, files=[])
+                if role == 'java':
+                    jar = out/'control-plane/app.jar'
+                    jar.parent.mkdir(exist_ok=True)
+                    jar.write_bytes(b'jar')
+                    component.update(kind='control-plane', name='control-plane',sdk='java',mode='jvm',
+                                     artifact='control-plane/',files=[dict(path='control-plane/app.jar',
+                                     sha256=hashlib.sha256(jar.read_bytes()).hexdigest())])
+                report = dict(schemaVersion=2,recipe=dict(name='mixed',sha256=hashlib.sha256(data).hexdigest()),
+                              tag='test',source=source,modules=[],components=[component])
+                (out/'distribution.json').write_text(json.dumps(report))
+                """);
+        String url = "https://example.invalid/" + role;
+        git(repo, "init", "-q");
+        git(repo, "remote", "add", "origin", url);
+        git(repo, "add", ".");
+        git(repo, "commit", "-qm", "Pinned builder");
+        String rev = git(repo, "rev-parse", "HEAD");
+        String key = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                .digest((url + "\n" + rev).getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        Files.move(repo, Files.createDirectories(root.resolve(".gradle/module-sources/git")).resolve(key));
+        return "  " + role + ": {git: '" + url + "', rev: '" + rev + "', version: 1.0.0}\n";
+    }
+
+    @Test
+    void coordinatesCacheOnlyBuildersWithoutLocalDocker() throws Exception {
+        Files.writeString(root.resolve("bom.yaml"), "schemaVersion: 1\nversion: 0.1.0\npluginVersion: "
+                + System.getProperty("nanofaas.test.pluginVersion") + "\nprofiles: {}\nimages: {}\nsources:\n"
+                + pinnedBuilder("java") + pinnedBuilder("functions"));
+        Files.writeString(root.resolve("recipe.yaml"), """
+                schemaVersion: 3
+                name: mixed
+                registry: {repository: example, tag: test, platforms: [linux/amd64, linux/arm64]}
+                controlPlane: {modules: [], build: {mode: jvm}, container: {image: java}}
+                services: [{name: worker, sdk: dockerfile, container: {image: functions}}]
+                """);
+        Files.writeString(root.resolve(".gitignore"), ".gradle/\nbuild/\ncalls\n");
+        git(root, "init", "-q");
+        git(root, "add", ".");
+        git(root, "commit", "-qm", "Platform");
+        var runner = GradleRunner.create().withProjectDir(root.toFile()).withPluginClasspath();
+        for (String action : new String[]{"validateRecipe", "assembleRecipe", "publishRecipe"}) {
+            runner.withArguments(action, "-Precipe=recipe.yaml", "-PrecipeDocker=/missing/docker").build();
+        }
+        assertThat(Files.readAllLines(root.resolve("calls"))).containsExactly(
+                "java validateRecipe", "functions validateRecipe", "java assembleRecipe", "functions assembleRecipe",
+                "java assembleRecipe", "functions assembleRecipe", "java publishRecipe", "functions publishRecipe");
+        var report = new ObjectMapper().readTree(root.resolve("build/recipes/mixed/distribution.json").toFile());
+        assertThat(report.path("publication").asText()).isEqualTo("complete");
+        assertThat(report.at("/recipe/sha256").asText()).isEqualTo(RecipeRust.sha256(root.resolve("recipe.yaml")));
+        Files.writeString(root.resolve("unexpected"), "dirty");
+        assertThat(runner.buildAndFail().getOutput()).contains("clean platform checkout");
+        assertThat(Files.readAllLines(root.resolve("calls"))).endsWith("java assembleRecipe", "functions assembleRecipe");
+    }
 }
