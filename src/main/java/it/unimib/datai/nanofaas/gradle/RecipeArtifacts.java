@@ -33,8 +33,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /**
  * Stages the Java outputs of a resolved recipe, writes their runtime files, builds the images and writes
@@ -56,7 +54,6 @@ final class RecipeArtifacts {
             "-Dmanagement.endpoints.enabled-by-default=false");
 
     private static final ObjectMapper JSON = new ObjectMapper();
-    private static final Pattern PUSH_DIGEST = Pattern.compile("(?m)^(\\S+): digest: (sha256:[0-9a-f]{64}) size: \\d+$");
 
     /** Gives a plain task action the injected {@link ExecOperations} service. */
     public interface Services {
@@ -366,6 +363,20 @@ final class RecipeArtifacts {
      * an earlier success. No retry and no rollback: a registry offers no transaction across images.
      */
     static void publish(ExecOperations exec, String docker, Path reportFile) {
+        publishImages(reportFile, image -> RecipeImagePush.classic(exec, docker, image.get("reference").asText()));
+    }
+
+    static void publishBuildx(ExecOperations exec, String docker, Path reportFile,
+                              Map<String, Function<Path, List<String>>> commands) {
+        publishImages(reportFile, image -> {
+            String reference = image.get("reference").asText();
+            List<String> platforms = new ArrayList<>();
+            image.get("platforms").forEach(platform -> platforms.add(platform.asText()));
+            return RecipeImagePush.buildx(exec, docker, reference, platforms, commands.get(reference));
+        });
+    }
+
+    private static void publishImages(Path reportFile, Function<JsonNode, RecipeImagePush> push) {
         ObjectNode report = readReport(reportFile);
         List<String> published = new ArrayList<>();
         for (JsonNode component : report.get("components")) {
@@ -373,33 +384,35 @@ final class RecipeArtifacts {
                 continue;
             }
             String reference = image.get("reference").asText();
-            ByteArrayOutputStream output = new ByteArrayOutputStream();
-            int exit = exec.exec(spec -> {
-                spec.commandLine(docker, "push", reference);
-                spec.setStandardOutput(output);
-                spec.setIgnoreExitValue(true);
-            }).getExitValue();
-            System.out.print(output.toString(StandardCharsets.UTF_8));
-            if (exit != 0) {
+            RecipeImagePush result;
+            try {
+                result = push.apply(image);
+            } catch (GradleException failure) {
                 image.put("status", "failed");
-                writeReport(reportFile, report);
-                throw new GradleException("docker push " + reference + " failed (exit " + exit + "); already published: "
-                        + published);
+                try {
+                    writeReport(reportFile, report);
+                } catch (GradleException missing) {
+                    failure.addSuppressed(missing);
+                }
+                throw new GradleException(failure.getMessage() + "; already published: " + published, failure);
             }
-            String digest = pushedDigest(output.toString(StandardCharsets.UTF_8), reference);
-            image.put("status", digest == null ? "published-unverified" : "published");
-            image.put("digest", digest);
+            image.put("status", result.problem() == null ? "published" : "published-unverified");
+            image.put("digest", result.digest());
+            if (result.manifests() != null) {
+                ObjectNode manifestNodes = image.putObject("manifests");
+                result.manifests().forEach(manifestNodes::put);
+            }
             try {
                 writeReport(reportFile, report);
             } catch (GradleException exception) {
                 throw new GradleException(reference + " was pushed, but " + reportFile + " could not record it; "
                         + "already published before it: " + published, exception);
             }
-            if (digest == null) {
-                throw new GradleException(reference + " was pushed, but its registry digest could not be determined"
-                        + " (recorded as published-unverified); already published before it: " + published);
+            if (result.problem() != null) {
+                throw new GradleException(reference + " was pushed, but " + result.problem()
+                        + " (recorded as published-unverified); already published before it: " + published, result.cause());
             }
-            published.add(reference + "@" + digest);
+            published.add(reference + "@" + result.digest());
         }
     }
 
@@ -409,100 +422,6 @@ final class RecipeArtifacts {
         } catch (IOException exception) {
             throw new GradleException("Cannot read " + reportFile + " (" + exception + ")", exception);
         }
-    }
-
-    /**
-     * Pushes each image by repeating the build that assembled it, which the builder's cache answers, then records the
-     * pushed digest (the index, or the single manifest) and one manifest digest per platform. As for publish, the
-     * report is rewritten after every image, with no retry and no rollback.
-     */
-    static void publishBuildx(ExecOperations exec, String docker, Path reportFile,
-                              Map<String, Function<Path, List<String>>> commands) {
-        ObjectNode report = readReport(reportFile);
-        List<String> published = new ArrayList<>();
-        for (JsonNode component : report.get("components")) {
-            if (!(component.get("image") instanceof ObjectNode image)) {
-                continue;
-            }
-            String reference = image.get("reference").asText();
-            List<String> platforms = new ArrayList<>();
-            image.get("platforms").forEach(platform -> platforms.add(platform.asText()));
-            Path metadata;
-            try {
-                metadata = Files.createTempFile("recipe-buildx-", ".json");
-            } catch (IOException exception) {
-                throw new GradleException("Cannot create a temporary buildx metadata file (" + exception + ")", exception);
-            }
-            int exit = exec.exec(spec -> {
-                spec.commandLine(commands.get(reference).apply(metadata));
-                spec.setIgnoreExitValue(true);
-            }).getExitValue();
-            // After a push, an unreadable file is only missing evidence: it ends as published-unverified below.
-            String metadataJson;
-            try {
-                metadataJson = Files.readString(metadata);
-            } catch (IOException exception) {
-                metadataJson = "";
-            }
-            try {
-                Files.deleteIfExists(metadata);
-            } catch (IOException ignored) {
-                // A leftover temporary file is harmless.
-            }
-            if (exit != 0) {
-                image.put("status", "failed");
-                writeReport(reportFile, report);
-                throw new GradleException("docker buildx build --push " + reference + " failed (exit " + exit
-                        + "); already published: " + published);
-            }
-            String digest = RecipeBuildx.pushedDigest(metadataJson);
-            Map<String, String> manifests = digest == null ? null
-                    : RecipeBuildx.manifests(inspectRaw(exec, docker, reference, digest), digest, platforms);
-            boolean verified = RecipeBuildx.covers(manifests, platforms);
-            image.put("status", verified ? "published" : "published-unverified");
-            image.put("digest", digest);
-            if (verified) {
-                ObjectNode manifestNodes = image.putObject("manifests");
-                manifests.forEach(manifestNodes::put);
-            }
-            try {
-                writeReport(reportFile, report);
-            } catch (GradleException exception) {
-                throw new GradleException(reference + " was pushed, but " + reportFile + " could not record it; "
-                        + "already published before it: " + published, exception);
-            }
-            if (!verified) {
-                String problem = digest == null ? "its digest could not be read from the build metadata"
-                        : manifests == null ? "its pushed index could not be read"
-                        : "its platforms " + manifests.keySet() + " do not match " + platforms;
-                throw new GradleException(reference + " was pushed, but " + problem
-                        + " (recorded as published-unverified); already published before it: " + published);
-            }
-            published.add(reference + "@" + digest);
-        }
-    }
-
-    /** imagetools inspect --raw of a pushed digest; empty when the registry cannot be read. */
-    private static String inspectRaw(ExecOperations exec, String docker, String reference, String digest) {
-        ByteArrayOutputStream output = new ByteArrayOutputStream();
-        int exit = exec.exec(spec -> {
-            spec.commandLine(RecipeBuildx.imagetools(docker, reference, digest));
-            spec.setStandardOutput(output);
-            spec.setIgnoreExitValue(true);
-        }).getExitValue();
-        return exit == 0 ? output.toString(StandardCharsets.UTF_8) : "";
-    }
-
-    /** The manifest digest docker push prints for this tag ("<tag>: digest: sha256:... size: N"), never an image ID. */
-    static String pushedDigest(String pushOutput, String reference) {
-        String tag = reference.substring(reference.lastIndexOf(':') + 1);
-        Matcher matcher = PUSH_DIGEST.matcher(pushOutput);
-        while (matcher.find()) {
-            if (matcher.group(1).equals(tag)) {
-                return matcher.group(2);
-            }
-        }
-        return null;
     }
 
     /** The local image ID, so an image that is built but never pushed can still be pinned. */

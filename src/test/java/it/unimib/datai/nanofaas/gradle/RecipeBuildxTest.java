@@ -162,4 +162,14 @@ class RecipeBuildxTest {
         assertThat(RecipeBuildx.covers(Map.of("linux/amd64", "latest"), List.of("linux/amd64"))).isFalse();
         assertThat(RecipeBuildx.covers(null, List.of("linux/amd64"))).isFalse();
     }
+
+    @Test
+    void duplicatePlatformsCannotBeVerifiedByKeepingOnlyTheLastDigest() {
+        String index = """
+                {"manifests":[
+                  {"digest":"%s","platform":{"os":"linux","architecture":"arm64","variant":"v8"}},
+                  {"digest":"%s","platform":{"os":"linux","architecture":"arm64"}}]}
+                """.formatted(AMD, ARM);
+        assertThat(RecipeBuildx.manifests(index, INDEX, List.of("linux/arm64"))).isNull();
+    }
 }
