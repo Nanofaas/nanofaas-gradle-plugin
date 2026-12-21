@@ -115,6 +115,11 @@ need a checkout. For a Rust server, substitute `-PnanofaasRustDir` for
   -PnanofaasJavaDir=/work/java -PnanofaasFunctionsDir=/work/functions
 ```
 
+Platform builds run each delegated wrapper with `--no-daemon`. This isolates
+Git transport settings between builds. Explicit transport restrictions still
+apply. Use `./gradlew --no-daemon validateRecipe -Precipe=...` to isolate the
+top-level build too when diagnosing a checkout failure.
+
 For pinned platform builds, `bom.yaml` schema 1 supplies `sources` keyed by
 `java`, `rust`, `functions` and `sdks` with Git URL, full revision and version.
 Set `pluginVersion` in the BOM to the exact version used by the build.
