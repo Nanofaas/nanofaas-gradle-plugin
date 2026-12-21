@@ -27,6 +27,7 @@ rust_root=$temp_root/partial-rust
 mkdir -p "$rust_root"
 gradle_project=$temp_root/gradle-project
 mkdir -p "$gradle_project"
+echo 'nanofaasRole=rust' > "$gradle_project/gradle.properties"
 cat > "$gradle_project/settings.gradle" <<EOF
 pluginManagement { includeBuild('$plugin_root') }
 plugins { id 'io.github.nanofaas.build' }

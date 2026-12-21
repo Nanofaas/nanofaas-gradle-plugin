@@ -173,7 +173,7 @@ final class RecipeCatalog {
         if (java && !Files.isRegularFile(directory.resolve("build.gradle"))
                 && !Files.isRegularFile(directory.resolve("build.gradle.kts"))) throw new GradleException("Missing Gradle build");
         if (!java) regular(directory,"Dockerfile");
-        return new RecipeTasks.Implementation(name,sdk,directory,null,java ? List.of("jvm","native") : List.of("container"));
+        return new RecipeTasks.Implementation(name, sdk, directory, java ? List.of("jvm", "native") : List.of("container"));
     }
 
     private static Path implementationDirectory(Entry entry, String sdk) {
@@ -237,6 +237,9 @@ final class RecipeCatalog {
         Path checkout;
         try {
             checkout = JavaModuleSource.resolve(spec,recipe,root.resolve(".gradle/module-sources")).root();
+        } catch (JavaModuleSource.CheckoutFailure failure) {
+            throw new GradleException("Cannot verify clean checkout of " + git + " at " + rev
+                    + ": " + failure.getMessage());
         } catch (RuntimeException ex) {
             // Git diagnostics may contain credential helper output or rewritten remote URLs.
             throw new GradleException("Cannot verify clean checkout of " + git + " at " + rev);

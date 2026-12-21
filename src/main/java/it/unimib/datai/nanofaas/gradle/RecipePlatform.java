@@ -259,7 +259,10 @@ final class RecipePlatform {
 
     private void delegate(Part part, String task) throws IOException {
         verifyInputs(part);
-        List<String> args = new ArrayList<>(List.of(part.checkout().resolve("gradlew").toString(), task,
+        // A reused daemon can pass an absent GIT_ALLOW_PROTOCOL as an empty
+        // variable after a restricted build. Git interprets that as denying all
+        // transports. Isolate delegates and preserve the caller's actual policy.
+        List<String> args = new ArrayList<>(List.of(part.checkout().resolve("gradlew").toString(), task, "--no-daemon",
                 "-PnanofaasRole=" + part.role(), "-Precipe=" + part.input(),
                 (cliOnly ? "-PrecipeCliOutput=" : "-PrecipeOutput=") + part.output()));
         if (part.role().equals("java") && !cliOnly) addContainerdRepository(args);

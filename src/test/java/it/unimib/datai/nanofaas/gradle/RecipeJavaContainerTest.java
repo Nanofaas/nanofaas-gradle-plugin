@@ -39,7 +39,7 @@ class RecipeJavaContainerTest {
         revision = RecipeCatalog.git(sdk, "rev-parse", "HEAD");
         var metadata = new ObjectMapper().createObjectNode().put("revision", revision)
                 .put("origin", "https://example.org/sdk").put("version", "1.2.3").put("dirty", false);
-        var implementation = new RecipeTasks.Implementation("echo", "java", project, null, List.of("native"));
+        var implementation = new RecipeTasks.Implementation("echo", "java", project, List.of("native"));
         entry = new RecipeCatalog.Resolved(implementation, library, sdk, null, metadata, null);
     }
 

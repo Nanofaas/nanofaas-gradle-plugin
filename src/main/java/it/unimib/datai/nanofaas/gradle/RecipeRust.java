@@ -50,11 +50,8 @@ final class RecipeRust {
                 throw RecipeReader.failure(recipe.source(), "nanofaasRustDir must not be blank");
             }
             checkout = root.resolve(path).normalize();
-        } else if ("rust".equals(project.findProperty("nanofaasRole"))) {
-            checkout = root;
         } else {
-            throw RecipeReader.failure(recipe.source(), "Rust builds require -PnanofaasRustDir=<checkout> "
-                    + "or a pinned Rust source in the platform BOM");
+            checkout = root;
         }
         if (!Files.isRegularFile(checkout.resolve("xtask/Cargo.toml"))) {
             throw RecipeReader.failure(recipe.source(), "cannot find the Rust xtask in " + checkout

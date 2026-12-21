@@ -7,20 +7,13 @@ conflicts, composes OpenAPI documents, and validates and assembles YAML recipes.
 - Repository: `Nanofaas/nanofaas-gradle-plugin`
 - Plugin ID: `io.github.nanofaas.build`
 - Implementation artifact: `io.github.nanofaas:nanofaas-gradle-plugin`
-- Release: `0.1.14`
+- Release: `0.2.1`
 - Requirements: **Java 25**, **Gradle 9.7.1** (the included wrapper).
 - License: [MIT](LICENSE).
 
-The Java packages retain `it.unimib.datai.nanofaas.gradle` from the original implementation.
-The published plugin ID replaces the unpublished, repository-local
-`it.unimib.datai.nanofaas.control-plane-modules` ID.
-Version `0.1.0` was submitted under `io.github.nanofaas.control-plane-modules`;
-from `0.1.1`, use `io.github.nanofaas.build`. The Maven implementation coordinates
-remain unchanged.
-
 ## Apply the plugin
 
-Apply version `0.1.14` from the Gradle Plugin Portal in
+Apply version `0.2.1` from the Gradle Plugin Portal in
 **`settings.gradle`**, before the project includes:
 
 ```groovy
@@ -32,7 +25,7 @@ pluginManagement {
 }
 
 plugins {
-    id 'io.github.nanofaas.build' version '0.1.14'
+    id 'io.github.nanofaas.build' version '0.2.1'
 }
 ```
 
@@ -43,9 +36,9 @@ plugin build before publishing.
 
 ## Multi-repository builds
 
-Set `nanofaasRole` in the consumer's `gradle.properties` to select the
-tasks for that repository. Version 0.1.9 adds [recipe schema v3](src/main/resources/recipes/recipe-v3.schema.json)
-and supports pinning multiple components in a platform BOM.
+The plugin requires `nanofaasRole` in the consumer's `gradle.properties`.
+Set exactly one role, for example `nanofaasRole=java`. Only the functions
+role discovers implementations, using `catalog.yaml`.
 
 | Role | Recipe tasks |
 | --- | --- |
@@ -53,13 +46,14 @@ and supports pinning multiple components in a platform BOM.
 | `functions` | Functions and services, including `listRecipeFunctions` for explicit discovery. |
 | `platform` | Complete distributions, including mixed recipes. |
 | `sdks` | The SDK build owns its lifecycle. No distribution tasks. |
-| Unset | Legacy Java monorepo. Pass `-PnanofaasRustDir` for a Rust control plane. |
 
-This source tree accepts only Gradle distribution recipes with `schemaVersion: 3`.
-To migrate a v1 or v2 recipe, update the version and run `validateRecipe`.
-Run mixed recipes from the platform checkout. For historical builds, use
-the original plugin and checkout. Catalogs and module descriptors keep
-their own versions.
+Use [recipe schema v3](src/main/resources/recipes/recipe-v3.schema.json) for Gradle
+distributions. Run mixed recipes from the platform checkout. Catalogs and module
+descriptors keep their own versions.
+
+For a nonempty output directory without the plugin's ownership marker, only a
+valid v2 `distribution.json` in a recognized assembly layout can establish ownership.
+Select a fresh directory with `-PrecipeOutput` when upgrading older outputs.
 
 Version 3 permits a server, functions,
 services or a combination. It requires work and a matching server for a CLI.
@@ -120,6 +114,11 @@ need a checkout. For a Rust server, substitute `-PnanofaasRustDir` for
   -PnanofaasPluginDir=/work/nanofaas-gradle-plugin \
   -PnanofaasJavaDir=/work/java -PnanofaasFunctionsDir=/work/functions
 ```
+
+Platform builds run each delegated wrapper with `--no-daemon`. This isolates
+Git transport settings between builds. Explicit transport restrictions still
+apply. Use `./gradlew --no-daemon validateRecipe -Precipe=...` to isolate the
+top-level build too when diagnosing a checkout failure.
 
 For pinned platform builds, `bom.yaml` schema 1 supplies `sources` keyed by
 `java`, `rust`, `functions` and `sdks` with Git URL, full revision and version.
@@ -234,7 +233,7 @@ Validating a recipe and building a JVM artifact need no Docker daemon or GraalVM
 Create `recipes/tutorial.yaml`:
 
 ```yaml
-# yaml-language-server: $schema=https://raw.githubusercontent.com/Nanofaas/nanofaas-gradle-plugin/v0.1.14/src/main/resources/recipes/recipe-v3.schema.json
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Nanofaas/nanofaas-gradle-plugin/v0.2.1/src/main/resources/recipes/recipe-v3.schema.json
 schemaVersion: 3
 name: tutorial
 controlPlane:
@@ -374,11 +373,9 @@ Use `schemaVersion: 3` and `controlPlane.build.mode: rust`. The plugin
 delegates the exact module selection and build to the Rust checkout's
 `xtask`. Cargo and the Rust toolchain must be on the build host.
 
-When upgrading a legacy Java build from 0.1.12 or earlier, supply the Rust
-checkout explicitly. The plugin no longer
-searches sibling directories. Relative paths start at the Gradle project
-root. Select a clean checkout containing `xtask/Cargo.toml` and
-`scripts/stage-control-plane-rootfs.sh`.
+To override the Rust checkout, supply a clean directory containing
+`xtask/Cargo.toml` and `scripts/stage-control-plane-rootfs.sh`.
+Relative paths start at the Gradle project root.
 
 ```sh
 ./gradlew validateRecipe -Precipe=recipe.yaml \
@@ -563,11 +560,9 @@ from its own JAR, so validation works offline.
 
 The plugin reads `deploy/recipes/Dockerfile.jvm` and
 `deploy/recipes/Dockerfile.native` from the consuming checkout for staged images.
-Monorepo targets use `tools/native-java/Dockerfile` and its companion scripts.
-Standalone Java targets use the [native builder](src/main/resources/recipes/native)
-packaged in the plugin, so the functions catalog can build without a server checkout.
-Tests of NanoFaaS's real module descriptors and warm-echo build scripts also remain
-in NanoFaaS, under `tools/build-tests`.
+The Java control plane uses `tools/native-java/Dockerfile` and its companion scripts.
+Java functions and services use the [native builder](src/main/resources/recipes/native)
+packaged in the plugin, so the catalog can build without a server checkout.
 
 Configuration Cache and Isolated Projects are currently declared unsupported.
 
@@ -610,8 +605,22 @@ Maven repository and applies the settings plugin without TestKit's injected clas
 ## CI and publishing to the Gradle Plugin Portal
 
 [The workflow](.github/workflows/ci.yml) runs `build`, `validatePlugins`, local Maven
-publication and a consumer smoke build on main pushes, pull requests and `v*` tags.
-Only version tags publish to the Portal, after verification succeeds.
+publication and a consumer smoke build for code changes. Documentation-only
+edits use the shared documentation check. On `main`, CI can reuse a successful
+pull request check for identical merge inputs. When evidence is missing the
+checks run again.
+
+A `v*` tag always checks its version against `gradle.properties` and verifies
+the checked-out commit. The verification job looks up the latest push to
+`main` for that exact SHA in `ci.yml`. It reuses a successful run only if
+the same attempt recorded a successful code check in the `verify` job.
+This record follows either the build and smoke test or a verified PR merge.
+Documentation-only runs, missing evidence and GitHub API errors trigger the
+full build and smoke test. Only version tags publish to the Portal after
+verification succeeds. The publication job builds from the tagged checkout.
+
+Run `python3 -B -m unittest discover -s scripts` to test the evidence lookup
+offline.
 
 One-time setup:
 
@@ -627,8 +636,8 @@ For a release, set `version` in `gradle.properties`, commit and push the changes
 then push a matching version tag:
 
 ```bash
-git tag v0.1.14
-git push origin v0.1.14
+git tag v0.2.1
+git push origin v0.2.1
 ```
 
 The workflow rejects a tag whose version differs from `gradle.properties`, checks
@@ -639,14 +648,7 @@ The [Portal publishing guide](https://plugins.gradle.org/docs/publish-plugin)
 explains initial manual approval and namespace ownership. A successful upload
 may still be awaiting approval before users can resolve the first release.
 
-For the initial extraction, publish and wait for `0.1.2` to become available
-**before merging the NanoFaaS consumer migration**: NanoFaaS `main` builds
-recipes with `build.native.maxHeap` and Rust functions that share a Dockerfile
-through symbolic links, and `0.1.1` supports neither. Until then use the
-explicit local checkout override above. Creating the workflow does not publish a
-release or configure the secrets automatically.
-
-### Interpreter metadata (0.1.3)
+### Interpreter metadata
 
 JVM recipe identities distinguish `interpreted` (`-Xint`), `c1` and `c2`.
 The last `-Xint`/`-Xmixed`/`-Xcomp` selects execution mode; interpretation takes
