@@ -7,13 +7,13 @@ conflicts, composes OpenAPI documents, and validates and assembles YAML recipes.
 - Repository: `Nanofaas/nanofaas-gradle-plugin`
 - Plugin ID: `io.github.nanofaas.build`
 - Implementation artifact: `io.github.nanofaas:nanofaas-gradle-plugin`
-- Release: `0.2.0`
+- Release: `0.2.1`
 - Requirements: **Java 25**, **Gradle 9.7.1** (the included wrapper).
 - License: [MIT](LICENSE).
 
 ## Apply the plugin
 
-Apply version `0.2.0` from the Gradle Plugin Portal in
+Apply version `0.2.1` from the Gradle Plugin Portal in
 **`settings.gradle`**, before the project includes:
 
 ```groovy
@@ -25,7 +25,7 @@ pluginManagement {
 }
 
 plugins {
-    id 'io.github.nanofaas.build' version '0.2.0'
+    id 'io.github.nanofaas.build' version '0.2.1'
 }
 ```
 
@@ -114,6 +114,11 @@ need a checkout. For a Rust server, substitute `-PnanofaasRustDir` for
   -PnanofaasPluginDir=/work/nanofaas-gradle-plugin \
   -PnanofaasJavaDir=/work/java -PnanofaasFunctionsDir=/work/functions
 ```
+
+Platform builds run each delegated wrapper with `--no-daemon`. This isolates
+Git transport settings between builds. Explicit transport restrictions still
+apply. Use `./gradlew --no-daemon validateRecipe -Precipe=...` to isolate the
+top-level build too when diagnosing a checkout failure.
 
 For pinned platform builds, `bom.yaml` schema 1 supplies `sources` keyed by
 `java`, `rust`, `functions` and `sdks` with Git URL, full revision and version.
@@ -228,7 +233,7 @@ Validating a recipe and building a JVM artifact need no Docker daemon or GraalVM
 Create `recipes/tutorial.yaml`:
 
 ```yaml
-# yaml-language-server: $schema=https://raw.githubusercontent.com/Nanofaas/nanofaas-gradle-plugin/v0.2.0/src/main/resources/recipes/recipe-v3.schema.json
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Nanofaas/nanofaas-gradle-plugin/v0.2.1/src/main/resources/recipes/recipe-v3.schema.json
 schemaVersion: 3
 name: tutorial
 controlPlane:
@@ -603,8 +608,19 @@ Maven repository and applies the settings plugin without TestKit's injected clas
 publication and a consumer smoke build for code changes. Documentation-only
 edits use the shared documentation check. On `main`, CI can reuse a successful
 pull request check for identical merge inputs. When evidence is missing the
-checks run again. Every `v*` tag requires full verification.
-Only version tags publish to the Portal, after verification succeeds.
+checks run again.
+
+A `v*` tag always checks its version against `gradle.properties` and verifies
+the checked-out commit. The verification job looks up the latest push to
+`main` for that exact SHA in `ci.yml`. It reuses a successful run only if
+the same attempt recorded a successful code check in the `verify` job.
+This record follows either the build and smoke test or a verified PR merge.
+Documentation-only runs, missing evidence and GitHub API errors trigger the
+full build and smoke test. Only version tags publish to the Portal after
+verification succeeds. The publication job builds from the tagged checkout.
+
+Run `python3 -B -m unittest discover -s scripts` to test the evidence lookup
+offline.
 
 One-time setup:
 
@@ -620,8 +636,8 @@ For a release, set `version` in `gradle.properties`, commit and push the changes
 then push a matching version tag:
 
 ```bash
-git tag v0.2.0
-git push origin v0.2.0
+git tag v0.2.1
+git push origin v0.2.1
 ```
 
 The workflow rejects a tag whose version differs from `gradle.properties`, checks

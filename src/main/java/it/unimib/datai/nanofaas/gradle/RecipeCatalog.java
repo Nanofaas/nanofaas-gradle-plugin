@@ -237,6 +237,9 @@ final class RecipeCatalog {
         Path checkout;
         try {
             checkout = JavaModuleSource.resolve(spec,recipe,root.resolve(".gradle/module-sources")).root();
+        } catch (JavaModuleSource.CheckoutFailure failure) {
+            throw new GradleException("Cannot verify clean checkout of " + git + " at " + rev
+                    + ": " + failure.getMessage());
         } catch (RuntimeException ex) {
             // Git diagnostics may contain credential helper output or rewritten remote URLs.
             throw new GradleException("Cannot verify clean checkout of " + git + " at " + rev);

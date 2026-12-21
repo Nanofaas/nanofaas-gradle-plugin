@@ -95,6 +95,15 @@ class RecipePlatformTest {
     }
 
     @Test
+    void delegatedBuildsDoNotReuseAnotherBuildsGitEnvironment() throws IOException {
+        run("validateRecipe").build();
+        for (String builder : new String[]{"java", "functions"}) {
+            assertThat(Files.readAllLines(root.resolve(builder + "/arguments")))
+                    .containsOnlyOnce("--no-daemon");
+        }
+    }
+
+    @Test
     void delegatesOnlyTheSelectedJavaContainerdRepository() throws IOException {
         Files.writeString(root.resolve("recipe.yaml"), MIXED.replace("modules: []",
                 "modules: [containerd-deployment-provider]"));

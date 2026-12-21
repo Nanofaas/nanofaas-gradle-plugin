@@ -19,6 +19,13 @@ import java.util.zip.ZipInputStream;
 record JavaModuleSource(String id, String origin, String version, String revision, Path root) {
     private static final String COMMIT = "[0-9a-f]{40}";
 
+    /** Only fixed operation names and status codes may cross the catalog diagnostic boundary. */
+    static final class CheckoutFailure extends GradleException {
+        private CheckoutFailure(String reason) {
+            super(reason);
+        }
+    }
+
     static JavaModuleSource resolve(JsonNode spec, Path recipeFile, Path cache) {
         String id = text(spec, "id");
         String version = text(spec, "version");
@@ -58,13 +65,13 @@ record JavaModuleSource(String id, String origin, String version, String revisio
             runGit(checkout, "checkout", "--detach", revision);
         }
         String actual = runGit(checkout, "rev-parse", "HEAD").trim();
-        if (!revision.equals(actual)) throw new GradleException("Git checkout did not resolve to requested revision " + revision);
+        if (!revision.equals(actual)) throw new CheckoutFailure("Git checkout did not resolve to requested revision");
         if (!runGit(checkout, "status", "--porcelain", "--untracked-files=no").isBlank()) {
-            throw new GradleException("Java module Git cache has tracked modifications: " + url);
+            throw new CheckoutFailure("Java module Git cache has tracked modifications");
         }
         if (!runGit(checkout, "ls-files", "--others", "--", ".", ":(exclude,glob)**/build/**",
                 ":(exclude,glob)**/.gradle/**").isBlank()) {
-            throw new GradleException("Java module Git cache has untracked sources: " + url);
+            throw new CheckoutFailure("Java module Git cache has untracked sources");
         }
         Path root = checkout;
         if (!subdir.isEmpty()) {
@@ -166,7 +173,7 @@ record JavaModuleSource(String id, String origin, String version, String revisio
         String output;
         try (InputStream stream = process.getInputStream()) { output = new String(stream.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8); }
         int status = process.waitFor();
-        if (status != 0) throw new GradleException("Git command failed: " + output.strip());
+        if (status != 0) throw new CheckoutFailure("git " + args[0] + " failed (exit " + status + ")");
         return output;
     }
 
