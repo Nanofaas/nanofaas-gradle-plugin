@@ -35,20 +35,28 @@ jobs:
       - name: Check documentation and prior verification
         id: scope
         uses: Nanofaas/.github/actions/ci-scope@2367e959e1472d421f33510030565e70b62275d5
-      - uses: actions/setup-java@dd06d9cba3e5552c54d9f8ea23572deb30010f7c # v6.0.0
-        if: &verify steps.scope.outputs.scope == 'run' || steps.scope.outputs.scope == 'full'
-        with:
-          distribution: temurin
-          java-version: '25'
-          cache: gradle
-      - name: Check release tag
+      - name: Test release evidence lookup
+        run: python3 -B -m unittest discover -s scripts
+      - name: Check release tag and prior main verification
+        id: release
         if: startsWith(github.ref, 'refs/tags/')
         env:
           RELEASE_TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           version=$(sed -n 's/^version=//p' gradle.properties)
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           [[ "$RELEASE_TAG" == "v$version" ]]
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          python3 -I scripts/tag_evidence.py
+      - uses: actions/setup-java@dd06d9cba3e5552c54d9f8ea23572deb30010f7c # v6.0.0
+        if: &verify >-
+          steps.release.outputs.verified != 'true' &&
+          (steps.scope.outputs.scope == 'run' || steps.scope.outputs.scope == 'full')
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: gradle
       - name: Build, test and validate publications
         id: build
         if: *verify
@@ -64,19 +72,25 @@ jobs:
           name: plugin-test-reports
           path: build/reports/tests/test/
           retention-days: 14
-      - name: Require planned checks and full release verification
+      - name: Require planned checks and release verification
         if: always()
         env:
           SCOPE: ${{ steps.scope.outputs.scope }}
           TAG: ${{ startsWith(github.ref, 'refs/tags/') }}
+          VERIFIED: ${{ steps.release.outputs.verified }}
           BUILD: ${{ steps.build.outcome }}
           SMOKE: ${{ steps.smoke.outcome }}
         run: |
-          case "$TAG:$SCOPE" in
-            false:docs|false:reused) [[ "$BUILD" == skipped && "$SMOKE" == skipped ]] ;;
-            false:run|false:full|true:full) [[ "$BUILD" == success && "$SMOKE" == success ]] ;;
+          case "$TAG:$SCOPE:$VERIFIED" in
+            false:docs:|false:reused:|true:full:true) [[ "$BUILD" == skipped && "$SMOKE" == skipped ]] ;;
+            false:run:|false:full:|true:full:false) [[ "$BUILD" == success && "$SMOKE" == success ]] ;;
             *) exit 1 ;;
           esac
+      - name: Record verified main code
+        if: >-
+          github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+          steps.scope.outputs.scope != 'docs'
+        run: echo "Verified $GITHUB_SHA"
 
   publish:
     if: startsWith(github.ref, 'refs/tags/v')

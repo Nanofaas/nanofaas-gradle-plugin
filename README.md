@@ -603,8 +603,19 @@ Maven repository and applies the settings plugin without TestKit's injected clas
 publication and a consumer smoke build for code changes. Documentation-only
 edits use the shared documentation check. On `main`, CI can reuse a successful
 pull request check for identical merge inputs. When evidence is missing the
-checks run again. Every `v*` tag requires full verification.
-Only version tags publish to the Portal, after verification succeeds.
+checks run again.
+
+A `v*` tag always checks its version against `gradle.properties` and verifies
+the checked-out commit. The verification job looks up the latest push to
+`main` for that exact SHA in `ci.yml`. It reuses a successful run only if
+the same attempt recorded a successful code check in the `verify` job.
+This record follows either the build and smoke test or a verified PR merge.
+Documentation-only runs, missing evidence and GitHub API errors trigger the
+full build and smoke test. Only version tags publish to the Portal after
+verification succeeds. The publication job builds from the tagged checkout.
+
+Run `python3 -B -m unittest discover -s scripts` to test the evidence lookup
+offline.
 
 One-time setup:
 
