@@ -60,6 +60,25 @@ class RecipeCatalogTest {
                 """.formatted(origin, rev, revision));
     }
 
+    @Test void catalogDistinguishesGitFailureFromDirtySourcesWithoutLeakingDiagnostics() throws Exception {
+        var unknown = sdkPin.deepCopy().put("rev", "0".repeat(40));
+        assertThatThrownBy(() -> RecipeCatalog.checkout(catalog, unknown, recipe))
+                .hasMessageContaining("git checkout failed")
+                .hasMessageNotContaining("fatal:")
+                .hasNoCause();
+
+        Path resolved = RecipeCatalog.checkout(catalog, sdkPin, recipe);
+        write(resolved, "private-source", "untracked");
+        assertThatThrownBy(() -> RecipeCatalog.checkout(catalog, sdkPin, recipe))
+                .hasMessageContaining("untracked sources")
+                .hasMessageNotContaining("private-source")
+                .hasNoCause();
+        write(resolved, "sdks/python/templates/example", "changed");
+        assertThatThrownBy(() -> RecipeCatalog.checkout(catalog, sdkPin, recipe))
+                .hasMessageContaining("tracked modifications")
+                .hasNoCause();
+    }
+
     @Test void dockerfileServiceCanSelectAPinnedSdkEntry() throws Exception {
         write(sdk, "sdks/python/Dockerfile", "FROM scratch\n");
         run(sdk, "add", ".");
