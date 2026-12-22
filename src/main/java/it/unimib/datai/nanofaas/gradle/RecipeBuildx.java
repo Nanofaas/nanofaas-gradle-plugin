@@ -160,8 +160,10 @@ final class RecipeBuildx {
                 continue;
             }
             // os/architecture only: BuildKit may add a variant (arm64 v8) that the recipe's platforms do not name.
-            manifests.put(entry.at("/platform/os").asText() + "/" + entry.at("/platform/architecture").asText(),
-                    entry.path("digest").asText());
+            String platform = entry.at("/platform/os").asText() + "/" + entry.at("/platform/architecture").asText();
+            if (manifests.putIfAbsent(platform, entry.path("digest").asText()) != null) {
+                return null; // The report cannot identify two manifests for one recipe platform.
+            }
         }
         return manifests;
     }
