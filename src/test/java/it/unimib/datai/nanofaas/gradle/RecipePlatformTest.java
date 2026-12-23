@@ -373,6 +373,9 @@ class RecipePlatformTest {
                 args = dict(a[2:].split('=', 1) for a in sys.argv if a.startswith('-P'))
                 root = Path.cwd()
                 role = args['nanofaasRole']
+                if role == 'functions':
+                    assert 'nanofaasPluginDir' not in args
+                    assert args.get('nanofaasPluginVersion') == '%s', args
                 with (root.parents[3]/'calls').open('a') as log:
                     print(role, sys.argv[1], file=log)
                 if sys.argv[1] == 'validateRecipe': sys.exit(0)
@@ -400,7 +403,7 @@ class RecipePlatformTest {
                 report = dict(schemaVersion=2,recipe=dict(name='mixed',sha256=hashlib.sha256(data).hexdigest()),
                               tag='test',source=source,modules=[],components=[component])
                 (out/'distribution.json').write_text(json.dumps(report))
-                """);
+                """.formatted(System.getProperty("nanofaas.test.pluginVersion")));
         String url = "https://example.invalid/" + role;
         git(repo, "init", "-q");
         git(repo, "remote", "add", "origin", url);
