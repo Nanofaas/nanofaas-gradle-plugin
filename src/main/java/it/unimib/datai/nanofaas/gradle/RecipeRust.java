@@ -103,9 +103,10 @@ final class RecipeRust {
         Path rootfs = directory.resolve("rootfs");
         Path binary = rootfs.resolve("bin/nanofaas");
         try {
-            if (args != null) {
-                Files.writeString(directory.resolve("launch-args.json"), JSON.writeValueAsString(args) + "\n");
-            }
+            List<String> imageArgs = args == null
+                    ? List.of("--listen", "0.0.0.0:8080", "--management-listen", "0.0.0.0:8081") : args;
+            String json = JSON.writeValueAsString(imageArgs) + "\n";
+            if (args != null) Files.writeString(directory.resolve("launch-args.json"), json);
             if (!image) {
                 return;
             }
@@ -115,12 +116,8 @@ final class RecipeRust {
                 throw new GradleException("The staged Rust executable differs from its manifest: " + binary);
             }
             exec.exec(spec -> spec.commandLine("sh", checkout.resolve(STAGE_ROOTFS), rootfs, scratch));
-            // The context contains the exact executable authenticated by the manifest.
-            List<String> imageArgs = args == null
-                    ? List.of("--listen", "0.0.0.0:8080", "--management-listen", "0.0.0.0:8081") : args;
-            Files.writeString(directory.resolve("Dockerfile"), "FROM scratch\n"
-                    + "COPY rootfs/ /\nWORKDIR /data\nENTRYPOINT [\"/bin/nanofaas\"]\n"
-                    + "CMD " + JSON.writeValueAsString(imageArgs) + "\n");
+            Files.createDirectories(rootfs.resolve("app"));
+            Files.writeString(rootfs.resolve("app/launch-args.json"), json);
             Files.writeString(directory.resolve(".dockerignore"), "*\n!rootfs\n!rootfs/**\n");
         } catch (IOException exception) {
             throw new GradleException("Cannot stage the Rust control-plane image from " + directory, exception);

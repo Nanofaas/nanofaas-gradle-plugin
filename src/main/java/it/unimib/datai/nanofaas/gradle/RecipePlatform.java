@@ -105,7 +105,12 @@ final class RecipePlatform {
                     build.dir("recipe-cli" + suffix).get().getAsFile().toPath());
             if (data.has("controlPlane")) RecipeOutput.requireSeparate(recipe.source(), root, full, cli);
             Path output = cliOnly ? cli : full;
-            for (Part part : parts) RecipeOutput.requireOwned(recipe.source(), output, part.checkout());
+            for (Part part : parts) {
+                RecipeOutput.requireOwned(recipe.source(), output, part.checkout());
+                if (!cliOnly && !part.role().equals("functions")) {
+                    RecipeArtifacts.requireControlPlaneDockerfile(part.checkout(), data);
+                }
+            }
             RecipeOutput.claim(recipe.source(), output, root);
             ObjectNode combined = RecipeArtifacts.report(recipe, List.of(), List.of(),
                     RecipeArtifacts.source(exec, root, output), java.util.Map.of());

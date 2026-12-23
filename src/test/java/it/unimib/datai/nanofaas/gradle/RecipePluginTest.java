@@ -9,6 +9,8 @@ import org.gradle.testkit.runner.TaskOutcome;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -102,8 +104,8 @@ class RecipePluginTest {
                 apply from: rootProject.file('marker.gradle')
                 fakeBootJar('app.jar'); fakeNative('control-plane')
                 """);
-        write("deploy/recipes/Dockerfile.jvm", "FROM scratch\n");
-        write("deploy/recipes/Dockerfile.native", "FROM scratch\n");
+        write("packaging/Dockerfile.jvm", "FROM scratch\n");
+        write("packaging/Dockerfile.native", "FROM scratch\n");
         write("bin/docker", SCRIPT_HEADER + """
                 log=%s
                 { printf '%%s\\n' "$@"; echo '--'; } >> "$log/docker.log"
@@ -956,6 +958,104 @@ class RecipePluginTest {
         assertThat(projectDir.resolve("build/recipes/demo")).doesNotExist();
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"jvm", "native", "rust"})
+    void staticControlPlaneDockerfile(String mode) throws IOException {
+        recipe(HEADER + "controlPlane: {modules: [], build: {mode: " + mode + "}, container: {image: cp}}\n");
+        Path checkout = projectDir;
+        if (mode.equals("rust")) {
+            Path cargo = rustCargo();
+            checkout = cargo.getParent();
+            write("packaging/Dockerfile.rust", "FROM wrong-checkout\n");
+            runner("assembleRecipe", "-Precipe=recipe.yaml", "-PnanofaasRole=rust", "-PnanofaasRustDir=rust-checkout", docker())
+                    .withEnvironment(Map.of("CARGO", cargo.toString())).build();
+        } else {
+            run("assembleRecipe", "-Precipe=recipe.yaml", docker());
+        }
+        Path staged = projectDir.resolve("build/recipes/demo/control-plane");
+        assertThat(dockerCalls().getFirst()).containsSubsequence("-f", checkout.resolve("packaging/Dockerfile." + mode).toString())
+                .endsWith(staged.toString());
+        assertThat(staged.resolve("Dockerfile")).doesNotExist();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void missingDockerfileOnlyFailsImage(boolean buildx) throws IOException {
+        Path missing = projectDir.resolve("packaging/Dockerfile.jvm");
+        Files.delete(missing);
+        recipe(HEADER + CP_JVM);
+        run("assembleRecipe", "-Precipe=recipe.yaml", docker());
+        Path keep = Files.writeString(projectDir.resolve("build/recipes/demo/keep"), "original");
+        recipe(HEADER + (buildx ? "registry: {repository: r.example/team, tag: v1, platforms: [linux/amd64]}\n" : "")
+                + "controlPlane: {modules: [], build: {mode: jvm}, container: {image: cp}}\n");
+        run("validateRecipe", "-Precipe=recipe.yaml", docker());
+        assertThat(fails("assembleRecipe", "-Precipe=recipe.yaml", docker())).contains(missing.toString());
+        assertThat(keep).hasContent("original");
+        assertThat(dockerCalls()).isEmpty();
+    }
+
+    @Test
+    void rustImageArguments() throws IOException {
+        Path cargo = rustCargo();
+        Path staged = projectDir.resolve("build/recipes/demo/control-plane");
+        Path embedded = staged.resolve("rootfs/app/launch-args.json");
+        Path host = staged.resolve("launch-args.json");
+        for (String args : List.of("[]", "[\"hello world\",\"à\",\"\",\"a\\\"b\"]", "")) {
+            recipe(HEADER + "controlPlane: {modules: [], build: {mode: rust}, container: {image: cp}"
+                    + (args.isEmpty() ? "" : ", args: " + args) + "}\n");
+            runner("assembleRecipe", "-Precipe=recipe.yaml", "-PnanofaasRole=rust", "-PnanofaasRustDir=rust-checkout", docker())
+                    .withEnvironment(Map.of("CARGO", cargo.toString())).build();
+            if (args.isEmpty()) {
+                assertThat(host).doesNotExist();
+                assertThat(embedded).hasContent("[\"--listen\",\"0.0.0.0:8080\",\"--management-listen\",\"0.0.0.0:8081\"]");
+            } else {
+                assertThat(host).hasContent(args);
+                assertThat(embedded).hasSameTextualContentAs(host);
+            }
+            String digest = sha256(embedded);
+            assertThat(report().at("/components/0/files")).anySatisfy(file -> {
+                assertThat(file.path("path").asText()).isEqualTo("control-plane/rootfs/app/launch-args.json");
+                assertThat(file.path("sha256").asText()).isEqualTo(digest);
+            });
+        }
+    }
+
+    @Test
+    void aggregatesRustImageArgumentsFromTheSelectedCheckout() throws IOException {
+        String platform = RecipeBuildx.hostPlatform(System.getProperty("os.arch"));
+        recipe(HEADER + """
+                registry: {repository: r.example/team, tag: v1, platforms: [%s]}
+                controlPlane: {modules: [], build: {mode: rust}, container: {image: cp}, args: ["a b"]}
+                """.formatted(platform));
+        Path cargo = rustCargo();
+        runner("assembleRecipe", "-Precipe=recipe.yaml", "-PnanofaasRole=rust", "-PnanofaasRustDir=rust-checkout", docker())
+                .withEnvironment(Map.of("CARGO", cargo.toString())).build();
+        assertThat(buildxBuild("r.example/team/cp:v1", false)).endsWith("-f",
+                cargo.resolveSibling("packaging/Dockerfile.rust").toString(),
+                projectDir.resolve("build/recipes/demo/control-plane").toString());
+
+        // Replay the real child distribution for the platform's JSON rendering of the same recipe.
+        write("rust-checkout/gradlew", """
+                #!/usr/bin/env python3
+                import hashlib, json, shutil, sys
+                from pathlib import Path
+                props = dict(s[2:].split('=', 1) for s in sys.argv if s.startswith('-P'))
+                out = Path(props['recipeOutput'])
+                shutil.copytree('../build/recipes/demo', out)
+                report = out/'distribution.json'
+                data = json.loads(report.read_text())
+                data['recipe']['sha256'] = hashlib.sha256(Path(props['recipe']).read_bytes()).hexdigest()
+                report.write_text(json.dumps(data))
+                """);
+        assertThat(cargo.resolveSibling("gradlew").toFile().setExecutable(true)).isTrue();
+        run("assembleRecipe", "-Precipe=recipe.yaml", "-PnanofaasRole=platform", "-PnanofaasRustDir=rust-checkout",
+                "-PrecipeOutput=build/combined", docker());
+        Path output = projectDir.resolve("build/combined");
+        assertThat(output.resolve("control-plane/rootfs/app/launch-args.json")).hasContent("[\"a b\"]");
+        assertThat(new ObjectMapper().readTree(output.resolve("distribution.json").toFile()).at("/components/0/files"))
+                .isEqualTo(report().at("/components/0/files"));
+    }
+
     @Test
     void publishesRustControlPlane() throws IOException {
         recipe(HEADER + """
@@ -986,8 +1086,8 @@ class RecipePluginTest {
         assertThat(controlPlane.at("/image/status").asText()).isEqualTo("published");
         assertThat(projectDir.resolve("markers/control-plane-bootJar")).doesNotExist();
         Path staged = projectDir.resolve("build/recipes/demo/control-plane");
-        assertThat(staged.resolve("Dockerfile"))
-                .content().contains("CMD [\"--listen\",\"0.0.0.0:9090\",\"--management-listen=0.0.0.0:9091\"]");
+        assertThat(staged.resolve("rootfs/app/launch-args.json"))
+                .hasContent("[\"--listen\",\"0.0.0.0:9090\",\"--management-listen=0.0.0.0:9091\"]");
         assertThat(staged.resolve("rootfs/bin/nanofaas")).isExecutable();
         assertThat(dockerCalls()).contains(List.of("push", reference));
         assertThat(projectDir.resolve("cargo.log")).content()
@@ -1006,10 +1106,12 @@ class RecipePluginTest {
                 controlPlane: {modules: [], build: {mode: rust}}
                 """);
         Path cargo = rustCargo();
+        Files.delete(cargo.resolveSibling("packaging/Dockerfile.rust"));
         runner("assembleRecipe", "-Precipe=recipe.yaml", "-PnanofaasRole=rust", "-PnanofaasRustDir=rust-checkout", docker())
                 .withEnvironment(Map.of("CARGO", cargo.toString())).build();
         assertThat(report().at("/components/0/rust/profile").asText()).isEqualTo("release");
         assertThat(report().at("/components/0/image").isNull()).isTrue();
+        assertThat(projectDir.resolve("build/recipes/demo/control-plane/rootfs")).doesNotExist();
         assertThat(projectDir.resolve("rust-checkout/cargo.log")).content()
                 .contains("modules validate --preset core").contains("build --preset core --profile release");
         assertThat(projectDir.resolve("docker.log")).doesNotExist();
@@ -1101,7 +1203,8 @@ class RecipePluginTest {
         assertThat(dockerCalls()).anySatisfy(command -> assertThat(command)
                 .containsSubsequence("buildx", "build", "--platform", platform)
                 .contains("--push")
-                .contains(projectDir.resolve("build/recipes/demo/control-plane/Dockerfile").toString()));
+                .endsWith("-f", projectDir.resolve("packaging/Dockerfile.rust").toString(),
+                        projectDir.resolve("build/recipes/demo/control-plane").toString()));
 
         String foreign = "linux/amd64".equals(platform) ? "linux/arm64" : "linux/amd64";
         recipe(HEADER + ("""
@@ -1114,6 +1217,7 @@ class RecipePluginTest {
 
     private Path rustCargoAtRoot() throws IOException {
         Path cargo = rustCargo();
+        Files.move(cargo.resolveSibling("packaging/Dockerfile.rust"), projectDir.resolve("packaging/Dockerfile.rust"));
         for (String item : List.of("Cargo.toml", "xtask", "scripts")) {
             Files.move(cargo.resolveSibling(item), projectDir.resolve(item));
         }
@@ -1121,6 +1225,7 @@ class RecipePluginTest {
     }
 
     private Path rustCargo() throws IOException {
+        write("rust-checkout/packaging/Dockerfile.rust", "FROM scratch\nCMD [\"@/app/launch-args.json\"]\n");
         write("rust-checkout/Cargo.toml", "[workspace.package]\nversion = \"0.1.0\"\n");
         write("rust-checkout/xtask/Cargo.toml", "");
         write("rust-checkout/scripts/stage-control-plane-rootfs.sh", "#!/bin/sh\ntest -x \"$1/bin/nanofaas\"\n");
@@ -1323,9 +1428,9 @@ class RecipePluginTest {
                 "--build-arg", "GRADLE_ARGS=-PnanofaasBuildType=native -PnativeGc=G1 -PcontrolPlaneModules=none -PnativeParallelism=2",
                 "--build-arg", "NATIVE_AOT_CONFIG=" + base64("nanofaas:\n  metrics:\n    profile: basic\n"),
                 root.toString());
-        List<String> commands = dockerCalls().stream().map(call -> String.join(" ", call)).toList();
-        assertThat(commands.indexOf(String.join(" ", containerBuild())))
-                .isLessThan(commands.indexOf(commands.stream().filter(c -> c.contains("Dockerfile.native")).findFirst().orElseThrow()));
+        assertThat(dockerCalls()).startsWith(containerBuild(), List.of("build", "-f",
+                root.resolve("packaging/Dockerfile.native").toString(), "-t", "nanofaas/demo/control-plane:local",
+                staged.toString()));
         assertThat(report().at("/components/0/native").toString()).isEqualTo(
                 "{\"optimization\":\"3\",\"gc\":\"G1\",\"monitoring\":[\"jfr\"],\"builder\":\"container\",\"distribution\":\"oracle\"}");
     }
@@ -1422,6 +1527,7 @@ class RecipePluginTest {
     @Test
     void multiArchAssemblyBuildsEveryImageWithBuildxIntoTheCacheOnly() throws IOException {
         recipe(MULTI_ARCH);
+        Files.delete(projectDir.resolve("packaging/Dockerfile.native"));
 
         run("assembleRecipe", "-Precipe=recipe.yaml", docker(), "-PrecipeBuilder=multi");
 
@@ -1443,6 +1549,7 @@ class RecipePluginTest {
         assertThat(projectDir.resolve("markers/control-plane-nativeCompile")).doesNotExist();
         assertThat(staged.resolve("control-plane/config/recipe.yaml")).content().contains("profile: basic");
         assertThat(staged.resolve("control-plane/application")).doesNotExist();
+        assertThat(report().at("/components/0/artifact").isNull()).isTrue();
         assertThat(RecipeOutput.validReport(report())).isTrue();
         JsonNode image = image(report(), MA_CP);
         assertThat(image.get("status").asText()).isEqualTo("built");
@@ -1512,7 +1619,7 @@ class RecipePluginTest {
         assertThat(projectDir.resolve("markers/control-plane-nativeCompile")).exists();
         assertThat(projectDir.resolve("build/recipes/demo/control-plane/application")).isExecutable();
         assertThat(buildxBuild("registry.example/team/cp:t", false)).containsSubsequence("--platform", host,
-                "--provenance=false", "-f", root.resolve("deploy/recipes/Dockerfile.native").toString(),
+                "--provenance=false", "-f", root.resolve("packaging/Dockerfile.native").toString(),
                 root.resolve("build/recipes/demo/control-plane").toString());
     }
 
@@ -1658,7 +1765,7 @@ class RecipePluginTest {
         assertThat(Files.readString(out.resolve("control-plane/config/recipe.yaml"))).contains("profile: basic");
         Path root = projectDir.toRealPath();
         assertThat(dockerCalls().stream().filter(call -> call.getFirst().equals("build")).toList()).containsExactlyInAnyOrder(
-                List.of("build", "-f", root.resolve("deploy/recipes/Dockerfile.jvm").toString(),
+                List.of("build", "-f", root.resolve("packaging/Dockerfile.jvm").toString(),
                         "-t", "registry.example:5000/team/control-plane:2.0.0", root.resolve("build/recipes/demo/control-plane").toString()));
 
         String report = Files.readString(out.resolve("distribution.json"));

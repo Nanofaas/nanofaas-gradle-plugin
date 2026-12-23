@@ -70,11 +70,15 @@ class RecipeBuildxTest {
                 .contains("use build.builder: container");
         assertThat(RecipeBuildx.platformProblem("ppc64le", List.of("linux/arm64"), hostNative)).contains("ppc64le");
         assertThat(RecipeBuildx.platformProblem("aarch64", null, hostNative)).isNull();
-        assertThat(RecipeBuildx.platformProblem("aarch64", List.of("linux/amd64"), target("native", "img", "container")))
-                .isNull();
         assertThat(RecipeBuildx.platformProblem("aarch64", List.of("linux/amd64"), target("native", null, "host")))
                 .isNull();
         assertThat(RecipeBuildx.platformProblem("aarch64", List.of("linux/amd64"), target("jvm", "img", null))).isNull();
+    }
+
+    @Test
+    void containerBuiltNativeImagesCanTargetOtherPlatforms() {
+        assertThat(RecipeBuildx.platformProblem("aarch64", List.of("linux/amd64", "linux/arm64"),
+                target("native", "img", "container"))).isNull();
     }
 
     @Test
@@ -101,15 +105,15 @@ class RecipeBuildxTest {
         assertThat(RecipeBuildx.inspect("docker", "multi"))
                 .containsExactly("docker", "buildx", "inspect", "--bootstrap", "--builder", "multi");
 
-        List<String> source = List.of("-f", "/repo/deploy/recipes/Dockerfile.jvm", "/out/control-plane");
+        List<String> source = List.of("-f", "/repo/packaging/Dockerfile.jvm", "/out/control-plane");
         assertThat(RecipeBuildx.build("docker", null, List.of("linux/amd64", "linux/arm64"), true, "r.example/cp:1",
                 source, null)).containsExactly("docker", "buildx", "build", "--platform", "linux/amd64,linux/arm64",
-                "--provenance=mode=max", "-t", "r.example/cp:1", "-f", "/repo/deploy/recipes/Dockerfile.jvm",
+                "--provenance=mode=max", "-t", "r.example/cp:1", "-f", "/repo/packaging/Dockerfile.jvm",
                 "/out/control-plane");
         assertThat(RecipeBuildx.build("docker", "multi", List.of("linux/arm64"), false, "r.example/cp:1", source,
                 Path.of("/tmp/meta.json"))).containsExactly("docker", "buildx", "build", "--builder", "multi",
                 "--platform", "linux/arm64", "--provenance=false", "-t", "r.example/cp:1", "--push", "--metadata-file",
-                "/tmp/meta.json", "-f", "/repo/deploy/recipes/Dockerfile.jvm", "/out/control-plane");
+                "/tmp/meta.json", "-f", "/repo/packaging/Dockerfile.jvm", "/out/control-plane");
     }
 
     @Test

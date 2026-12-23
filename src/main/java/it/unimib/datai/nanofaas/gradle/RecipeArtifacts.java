@@ -268,15 +268,22 @@ final class RecipeArtifacts {
             if (target.image() == null) {
                 continue;
             }
+            Path checkout = target.rustControlPlane() ? rust.checkout() : rootDir;
             List<String> handler = handlerArguments(selected.get(target.field()));
+            String imageTask = "recipeImage" + images.size();
+            if (target.controlPlane()) {
+                root.getGradle().getTaskGraph().whenReady(graph -> {
+                    if (graph.hasTask(":" + imageTask)) requireControlPlaneDockerfile(checkout, recipe.data());
+                });
+            }
             if (platforms == null) {
-                images.add(root.getTasks().register("recipeImage" + images.size(), Exec.class, exec -> {
+                images.add(root.getTasks().register(imageTask, Exec.class, exec -> {
                     exec.setDescription("Builds " + target.image());
                     exec.dependsOn(runtimeFiles);
                     if (containerBuilds.containsKey(target)) {
                         exec.dependsOn(containerBuilds.get(target));
                     }
-                    exec.commandLine(dockerBuild(docker, rootDir, output, target, handler));
+                    exec.commandLine(dockerBuild(docker, checkout, output, target, handler));
                     exec.doLast(ignored -> imageIds.put(target.image(),
                             imageId(services.getExec(), docker, target.image())));
                 }));
@@ -286,10 +293,10 @@ final class RecipeArtifacts {
                     provenance, target.image(), target.containerBuilt() && target.task() == null
                             ? RecipeJavaContainer.arguments(target, selected.get(target.field()),
                                     nativeContexts.get(target), RecipeBuildx.NATIVE_TARGET)
-                            : buildxSource(root, recipe, modules, services, rootDir, output, target,
+                            : buildxSource(root, recipe, modules, services, checkout, output, target,
                                     passThrough, containerdRepository, useLocalContainerdRepository, handler), metadata);
             buildxCommands.put(target.image(), command);
-            images.add(root.getTasks().register("recipeImage" + images.size(), Exec.class, exec -> {
+            images.add(root.getTasks().register(imageTask, Exec.class, exec -> {
                 exec.setDescription("Builds " + target.image() + " for " + String.join(", ", platforms));
                 exec.dependsOn(runtimeFiles);
                 exec.setWorkingDir(rootDir.toFile());
@@ -516,14 +523,27 @@ final class RecipeArtifacts {
         if (target.rustControlPlane()) {
             command.addAll(List.of("--platform", RecipeBuildx.hostPlatform(System.getProperty("os.arch"))));
         }
-        command.addAll(List.of("-f", dockerfile(rootDir, output, target).toString(), "-t", target.image(),
+        command.addAll(List.of("-f", dockerfile(rootDir, target).toString(), "-t", target.image(),
                 context(rootDir, output, target).toString()));
         return command;
     }
 
-    private static Path dockerfile(Path rootDir, Path output, RecipeTasks.Target target) {
-        if (target.rustControlPlane()) {
-            return output.resolve(target.stagingDir()).resolve("Dockerfile");
+    static Path controlPlaneDockerfile(Path checkout, String mode) {
+        return checkout.resolve("packaging/Dockerfile." + mode);
+    }
+
+    static void requireControlPlaneDockerfile(Path checkout, JsonNode data) {
+        JsonNode server = data.path("controlPlane");
+        if (!server.has("container")) return;
+        // Buildx's recipe-native stage compiles and packages the image directly.
+        if (RecipeBuildx.platforms(data) != null && "container".equals(server.at("/build/builder").asText())) return;
+        Path file = controlPlaneDockerfile(checkout, server.at("/build/mode").asText());
+        if (!Files.isRegularFile(file)) throw new GradleException("Missing control-plane Dockerfile " + file);
+    }
+
+    private static Path dockerfile(Path rootDir, RecipeTasks.Target target) {
+        if (target.controlPlane()) {
+            return controlPlaneDockerfile(rootDir, target.mode());
         }
         Path dockerfile = target.dockerfile() != null ? rootDir.resolve(target.dockerfile())
                 : rootDir.resolve("deploy/recipes/Dockerfile." + target.mode());
@@ -548,7 +568,7 @@ final class RecipeArtifacts {
                                              boolean useLocalContainerdRepository, List<String> handler) {
         if (!target.containerBuilt()) {
             List<String> arguments = new ArrayList<>(handler);
-            arguments.addAll(List.of("-f", dockerfile(rootDir, output, target).toString(), context(rootDir, output, target).toString()));
+            arguments.addAll(List.of("-f", dockerfile(rootDir, target).toString(), context(rootDir, output, target).toString()));
             return arguments;
         }
         List<String> arguments = new ArrayList<>(List.of("-f", rootDir.resolve(RecipeContainerBuild.DOCKERFILE).toString(),

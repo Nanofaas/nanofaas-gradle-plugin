@@ -254,6 +254,15 @@ class RecipePlatformTest {
     }
 
     @Test
+    void missingControlPlaneDockerfilePreservesAggregateOutput() throws IOException {
+        run("assembleRecipe").build();
+        Path keep = Files.writeString(root.resolve("build/recipes/mixed/keep"), "original");
+        Files.writeString(root.resolve("recipe.yaml"), MIXED.replace("modules: []", "modules: [], container: {image: cp}"));
+        assertThat(run("assembleRecipe").buildAndFail().getOutput()).contains("java/packaging/Dockerfile.jvm");
+        assertThat(keep).hasContent("original");
+    }
+
+    @Test
     void detectsImageCollisionBeforeClaimingOutput() throws IOException {
         Files.writeString(root.resolve("recipe.yaml"), MIXED.replace("image: worker", "image: rust"));
         Path output = Files.createDirectories(root.resolve("build/recipes/mixed"));
@@ -406,6 +415,7 @@ class RecipePlatformTest {
 
     @Test
     void coordinatesCacheOnlyBuildersWithoutLocalDocker() throws Exception {
+        RecipeCatalogTest.write(root.resolve("java"), "packaging/Dockerfile.jvm", "FROM scratch\n");
         Files.writeString(root.resolve("bom.yaml"), "schemaVersion: 1\nversion: 0.1.0\npluginVersion: "
                 + System.getProperty("nanofaas.test.pluginVersion") + "\nprofiles: {}\nimages: {}\nsources:\n"
                 + pinnedBuilder("java") + pinnedBuilder("functions"));

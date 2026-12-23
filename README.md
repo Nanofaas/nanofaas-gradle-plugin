@@ -414,11 +414,13 @@ with the Rust source commit, target, profile and binary digest under
 and records the pushed image digest. Function and service entries use
 their ordinary build settings and SDKs.
 
-The Rust profile defaults to `release`. Set `controlPlane.args` to supply
-exact process arguments in place of the image defaults. The default image
-command binds API and management ports on 8080 and 8081, respectively.
-Explicit args are also staged in `control-plane/launch-args.json` for
-a host launcher. The mode accepts Rust CLI arguments through `args`.
+The Rust profile defaults to `release`. The image's default command is
+`["@/app/launch-args.json"]`. The binary reads that file only for this exact
+argument list. Arguments supplied to `docker run` replace the default command.
+With `controlPlane.args` omitted, the file binds the API and management
+listeners to `0.0.0.0:8080` and `0.0.0.0:8081`. An explicit list replaces
+both defaults, including `[]` for no arguments. The plugin also writes
+explicit lists to `control-plane/launch-args.json` for host launchers.
 The Spring config, JVM arguments and GraalVM build settings are
 specific to the Java control-plane modes.
 
@@ -567,9 +569,16 @@ This repository owns the Java plugin, its tests and the
 The schema defines allowed YAML fields and types. The plugin loads it
 from its own JAR, so validation works offline.
 
-The plugin reads `deploy/recipes/Dockerfile.jvm` and
-`deploy/recipes/Dockerfile.native` from the consuming checkout for staged images.
-The Java control plane uses `tools/native-java/Dockerfile` and its companion scripts.
+Packaging a staged control plane requires a checkout with
+`packaging/Dockerfile.jvm` or `packaging/Dockerfile.native` for Java, or
+`packaging/Dockerfile.rust` and support for the JSON argument file for Rust.
+The Rust checkout selected by `-PnanofaasRustDir` supplies its own Dockerfile.
+Artifact-only builds need no runtime Dockerfile. The Java native container
+builder still uses `tools/native-java/Dockerfile`. With Buildx, its
+`recipe-native` stage produces the image directly.
+
+Staged Java functions and services continue to use `deploy/recipes/Dockerfile.jvm`
+and `deploy/recipes/Dockerfile.native` from the functions checkout.
 Java functions and services use the [native builder](src/main/resources/recipes/native)
 packaged in the plugin, so the catalog can build without a server checkout.
 
