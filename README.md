@@ -7,13 +7,13 @@ conflicts, composes OpenAPI documents, and validates and assembles YAML recipes.
 - Repository: `Nanofaas/nanofaas-gradle-plugin`
 - Plugin ID: `io.github.nanofaas.build`
 - Implementation artifact: `io.github.nanofaas:nanofaas-gradle-plugin`
-- Release: `0.2.1`
+- Release: `0.3.0`
 - Requirements: **Java 25**, **Gradle 9.7.1** (the included wrapper).
 - License: [MIT](LICENSE).
 
 ## Apply the plugin
 
-Apply version `0.2.1` from the Gradle Plugin Portal in
+Apply version `0.3.0` from the Gradle Plugin Portal in
 **`settings.gradle`**, before the project includes:
 
 ```groovy
@@ -25,7 +25,7 @@ pluginManagement {
 }
 
 plugins {
-    id 'io.github.nanofaas.build' version '0.2.1'
+    id 'io.github.nanofaas.build' version '0.3.0'
 }
 ```
 
@@ -178,8 +178,8 @@ Check `distribution.json` for `publication: complete`, the original recipe
 hash, each published digest and the manifest digest for every requested
 platform. On failure, `publication: incomplete` retains the last verified
 receipts. Earlier registry writes cannot be rolled back. Inspect the registry
-for any unverified writes before retrying. The released 0.2.1 plugin still
-requires separate component publication for multi-platform images.
+for any unverified writes before retrying. Plugin 0.2.1 requires
+separate component publication for multi-platform images.
 
 ### Build a standalone native function in Docker
 
@@ -242,7 +242,7 @@ Validating a recipe and building a JVM artifact need no Docker daemon or GraalVM
 Create `recipes/tutorial.yaml`:
 
 ```yaml
-# yaml-language-server: $schema=https://raw.githubusercontent.com/Nanofaas/nanofaas-gradle-plugin/v0.2.1/src/main/resources/recipes/recipe-v3.schema.json
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Nanofaas/nanofaas-gradle-plugin/v0.3.0/src/main/resources/recipes/recipe-v3.schema.json
 schemaVersion: 3
 name: tutorial
 controlPlane:
@@ -414,11 +414,13 @@ with the Rust source commit, target, profile and binary digest under
 and records the pushed image digest. Function and service entries use
 their ordinary build settings and SDKs.
 
-The Rust profile defaults to `release`. Set `controlPlane.args` to supply
-exact process arguments in place of the image defaults. The default image
-command binds API and management ports on 8080 and 8081, respectively.
-Explicit args are also staged in `control-plane/launch-args.json` for
-a host launcher. The mode accepts Rust CLI arguments through `args`.
+The Rust profile defaults to `release`. The image's default command is
+`["@/app/launch-args.json"]`. The binary reads that file only for this exact
+argument list. Arguments supplied to `docker run` replace the default command.
+With `controlPlane.args` omitted, the file binds the API and management
+listeners to `0.0.0.0:8080` and `0.0.0.0:8081`. An explicit list replaces
+both defaults, including `[]` for no arguments. The plugin also writes
+explicit lists to `control-plane/launch-args.json` for host launchers.
 The Spring config, JVM arguments and GraalVM build settings are
 specific to the Java control-plane modes.
 
@@ -567,9 +569,16 @@ This repository owns the Java plugin, its tests and the
 The schema defines allowed YAML fields and types. The plugin loads it
 from its own JAR, so validation works offline.
 
-The plugin reads `deploy/recipes/Dockerfile.jvm` and
-`deploy/recipes/Dockerfile.native` from the consuming checkout for staged images.
-The Java control plane uses `tools/native-java/Dockerfile` and its companion scripts.
+Packaging a staged control plane requires a checkout with
+`packaging/Dockerfile.jvm` or `packaging/Dockerfile.native` for Java, or
+`packaging/Dockerfile.rust` and support for the JSON argument file for Rust.
+The Rust checkout selected by `-PnanofaasRustDir` supplies its own Dockerfile.
+Artifact-only builds need no runtime Dockerfile. The Java native container
+builder still uses `tools/native-java/Dockerfile`. With Buildx, its
+`recipe-native` stage produces the image directly.
+
+Staged Java functions and services continue to use `deploy/recipes/Dockerfile.jvm`
+and `deploy/recipes/Dockerfile.native` from the functions checkout.
 Java functions and services use the [native builder](src/main/resources/recipes/native)
 packaged in the plugin, so the catalog can build without a server checkout.
 
@@ -645,8 +654,8 @@ For a release, set `version` in `gradle.properties`, commit and push the changes
 then push a matching version tag:
 
 ```bash
-git tag v0.2.1
-git push origin v0.2.1
+git tag v0.3.0
+git push origin v0.3.0
 ```
 
 The workflow rejects a tag whose version differs from `gradle.properties`, checks

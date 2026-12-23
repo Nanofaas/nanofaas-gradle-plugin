@@ -254,6 +254,15 @@ class RecipePlatformTest {
     }
 
     @Test
+    void missingControlPlaneDockerfilePreservesAggregateOutput() throws IOException {
+        run("assembleRecipe").build();
+        Path keep = Files.writeString(root.resolve("build/recipes/mixed/keep"), "original");
+        Files.writeString(root.resolve("recipe.yaml"), MIXED.replace("modules: []", "modules: [], container: {image: cp}"));
+        assertThat(run("assembleRecipe").buildAndFail().getOutput()).contains("java/packaging/Dockerfile.jvm");
+        assertThat(keep).hasContent("original");
+    }
+
+    @Test
     void detectsImageCollisionBeforeClaimingOutput() throws IOException {
         Files.writeString(root.resolve("recipe.yaml"), MIXED.replace("image: worker", "image: rust"));
         Path output = Files.createDirectories(root.resolve("build/recipes/mixed"));
@@ -364,6 +373,9 @@ class RecipePlatformTest {
                 args = dict(a[2:].split('=', 1) for a in sys.argv if a.startswith('-P'))
                 root = Path.cwd()
                 role = args['nanofaasRole']
+                if role == 'functions':
+                    assert 'nanofaasPluginDir' not in args
+                    assert args.get('nanofaasPluginVersion') == '%s', args
                 with (root.parents[3]/'calls').open('a') as log:
                     print(role, sys.argv[1], file=log)
                 if sys.argv[1] == 'validateRecipe': sys.exit(0)
@@ -391,7 +403,7 @@ class RecipePlatformTest {
                 report = dict(schemaVersion=2,recipe=dict(name='mixed',sha256=hashlib.sha256(data).hexdigest()),
                               tag='test',source=source,modules=[],components=[component])
                 (out/'distribution.json').write_text(json.dumps(report))
-                """);
+                """.formatted(System.getProperty("nanofaas.test.pluginVersion")));
         String url = "https://example.invalid/" + role;
         git(repo, "init", "-q");
         git(repo, "remote", "add", "origin", url);
@@ -406,6 +418,7 @@ class RecipePlatformTest {
 
     @Test
     void coordinatesCacheOnlyBuildersWithoutLocalDocker() throws Exception {
+        RecipeCatalogTest.write(root.resolve("java"), "packaging/Dockerfile.jvm", "FROM scratch\n");
         Files.writeString(root.resolve("bom.yaml"), "schemaVersion: 1\nversion: 0.1.0\npluginVersion: "
                 + System.getProperty("nanofaas.test.pluginVersion") + "\nprofiles: {}\nimages: {}\nsources:\n"
                 + pinnedBuilder("java") + pinnedBuilder("functions"));

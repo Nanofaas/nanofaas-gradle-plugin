@@ -28,6 +28,7 @@ final class RecipePlatform {
     private final Path root;
     private final ExecOperations exec;
     private final JsonNode sources;
+    private final String pluginVersion;
     private final String bomHash;
     private final boolean cliOnly;
     private final String architecture;
@@ -61,7 +62,9 @@ final class RecipePlatform {
         } catch (IOException e) {
             throw new GradleException("Cannot read platform BOM", e);
         }
-        this.sources = sources(root);
+        PlatformBom bom = bomHash == null ? null : PlatformBom.read(file);
+        this.sources = bom == null ? null : bom.sources();
+        this.pluginVersion = bom == null ? null : bom.pluginVersion();
     }
 
     static JsonNode sources(Path root) {
@@ -105,7 +108,12 @@ final class RecipePlatform {
                     build.dir("recipe-cli" + suffix).get().getAsFile().toPath());
             if (data.has("controlPlane")) RecipeOutput.requireSeparate(recipe.source(), root, full, cli);
             Path output = cliOnly ? cli : full;
-            for (Part part : parts) RecipeOutput.requireOwned(recipe.source(), output, part.checkout());
+            for (Part part : parts) {
+                RecipeOutput.requireOwned(recipe.source(), output, part.checkout());
+                if (!cliOnly && !part.role().equals("functions")) {
+                    RecipeArtifacts.requireControlPlaneDockerfile(part.checkout(), data);
+                }
+            }
             RecipeOutput.claim(recipe.source(), output, root);
             ObjectNode combined = RecipeArtifacts.report(recipe, List.of(), List.of(),
                     RecipeArtifacts.source(exec, root, output), java.util.Map.of());
@@ -284,7 +292,10 @@ final class RecipePlatform {
             args.add("-PnanofaasGradlePluginDir=" + root.resolve(project.property("nanofaasPluginDir").toString()).normalize());
         }
         if (part.role().equals("functions")) {
-            if (sources != null) args.add("-PnanofaasBom=" + root.resolve("bom.yaml"));
+            if (sources != null) {
+                args.add("-PnanofaasBom=" + root.resolve("bom.yaml"));
+                args.add("-PnanofaasPluginVersion=" + pluginVersion);
+            }
             if (part.local()) args.add("-PnanofaasFunctionsDir=" + part.checkout());
         }
         for (String key : List.of("recipeTag","recipeBuilder","recipeDocker","nanofaasPluginDir","nanofaasSdksDir")) {
