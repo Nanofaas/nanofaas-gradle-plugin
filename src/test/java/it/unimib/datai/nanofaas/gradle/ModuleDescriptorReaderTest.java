@@ -23,6 +23,7 @@ class ModuleDescriptorReaderTest {
                 schemaVersion=1
                 id= autoscaler
                 defaultEnabled= true
+                cli=true
                 requires.strong= runtime-config, common
                 requires.weak= metrics,
                 requires.oneOf= async-queue, sync-queue,
@@ -34,6 +35,7 @@ class ModuleDescriptorReaderTest {
         assertThat(result.schemaVersion()).isEqualTo(1);
         assertThat(result.id()).isEqualTo("autoscaler");
         assertThat(result.defaultEnabled()).isTrue();
+        assertThat(result.cli()).isTrue();
         assertThat(result.strongRequirements()).containsExactly("runtime-config", "common");
         assertThat(result.weakRequirements()).containsExactly("metrics");
         assertThat(result.oneOfRequirements()).containsExactly("async-queue", "sync-queue");
@@ -57,6 +59,7 @@ class ModuleDescriptorReaderTest {
 
     @Test
     void rejectsInvalidProperties() throws Exception {
+        assertInvalid("schemaVersion=1\nid=sync\ndefaultEnabled=true\ncli=maybe\n", "cli");
         assertInvalid("schemaVersion=1\nid= \ndefaultEnabled=true\n", "id");
         assertInvalid("schemaVersion=1\nid=sync\ndefaultEnabled=maybe\n", "defaultEnabled");
         assertInvalid("schemaVersion=1\nid=sync\ndefaultEnabled=true\nrequires.strong=a,a\n", "duplicate");

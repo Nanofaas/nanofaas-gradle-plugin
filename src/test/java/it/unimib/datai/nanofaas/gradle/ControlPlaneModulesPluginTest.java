@@ -255,8 +255,8 @@ class ControlPlaneModulesPluginTest {
                 "plugins { id 'io.github.nanofaas.build' }\n"
                         + "include('control-plane'); project(':control-plane').projectDir = file('control-plane')\n");
 
-        Files.createDirectories(projectDir.resolve("openapi"));
-        Files.writeString(projectDir.resolve("openapi/core.yaml"), """
+        Files.createDirectories(projectDir.resolve("platform/control-plane/core/http/api/openapi"));
+        Files.writeString(projectDir.resolve("platform/control-plane/core/http/api/openapi/core.yaml"), """
                 openapi: 3.0.3
                 info:
                   title: Core

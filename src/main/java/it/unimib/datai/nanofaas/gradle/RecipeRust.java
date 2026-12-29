@@ -53,7 +53,7 @@ final class RecipeRust {
         } else {
             checkout = root;
         }
-        if (!Files.isRegularFile(checkout.resolve("xtask/Cargo.toml"))) {
+        if (!Files.isRegularFile(checkout.resolve("tools/xtask/Cargo.toml"))) {
             throw RecipeReader.failure(recipe.source(), "cannot find the Rust xtask in " + checkout
                     + "; set -PnanofaasRustDir to the Rust checkout");
         }

@@ -13,7 +13,7 @@ import java.util.Set;
 public final class ModuleDescriptorReader {
 
     private static final Set<String> KNOWN_PROPERTIES = Set.of(
-            "schemaVersion", "id", "defaultEnabled", "requires.strong", "requires.weak",
+            "schemaVersion", "id", "defaultEnabled", "cli", "requires.strong", "requires.weak",
             "requires.oneOf", "conflicts");
 
     public ModuleDescriptor read(Path path) {
@@ -64,6 +64,7 @@ public final class ModuleDescriptorReader {
                 schemaVersion,
                 id,
                 defaultEnabled,
+                properties.containsKey("cli") && requiredBoolean(properties, "cli"),
                 csv(properties.getProperty("requires.strong", ""), "requires.strong"),
                 csv(properties.getProperty("requires.weak", ""), "requires.weak"),
                 csv(properties.getProperty("requires.oneOf", ""), "requires.oneOf"),

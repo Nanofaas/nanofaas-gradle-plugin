@@ -126,6 +126,6 @@ class ModuleConstraintResolverTest {
 
     private ModuleDescriptor descriptor(String id, boolean enabled, List<String> strong,
                                        List<String> weak, List<String> oneOf, List<String> conflicts) {
-        return new ModuleDescriptor(1, id, enabled, strong, weak, oneOf, conflicts);
+        return new ModuleDescriptor(1, id, enabled, false, strong, weak, oneOf, conflicts);
     }
 }

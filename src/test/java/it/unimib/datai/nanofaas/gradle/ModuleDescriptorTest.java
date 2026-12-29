@@ -46,6 +46,6 @@ class ModuleDescriptorTest {
 
     private ModuleDescriptor descriptor(int schemaVersion, String id, List<String> strong,
                                        List<String> weak, List<String> oneOf, List<String> conflicts) {
-        return new ModuleDescriptor(schemaVersion, id, true, strong, weak, oneOf, conflicts);
+        return new ModuleDescriptor(schemaVersion, id, true, false, strong, weak, oneOf, conflicts);
     }
 }

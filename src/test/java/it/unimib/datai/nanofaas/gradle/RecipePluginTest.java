@@ -894,7 +894,7 @@ class RecipePluginTest {
     @Test
     void blankRustOverrideCannotSelectTheHostProject() throws IOException {
         recipe(HEADER + "controlPlane: {modules: [], build: {mode: rust}}\n");
-        write("xtask/Cargo.toml", "");
+        write("tools/xtask/Cargo.toml", "");
         write("Cargo.toml", "[workspace.package]\nversion = \"0.1.0\"\n");
         Path cargo = rustCargo();
         BuildResult result = runner("validateRecipe", "-Precipe=recipe.yaml", "-PnanofaasRole=rust", "-PnanofaasRustDir=")
@@ -1218,7 +1218,7 @@ class RecipePluginTest {
     private Path rustCargoAtRoot() throws IOException {
         Path cargo = rustCargo();
         Files.move(cargo.resolveSibling("packaging/Dockerfile.rust"), projectDir.resolve("packaging/Dockerfile.rust"));
-        for (String item : List.of("Cargo.toml", "xtask", "scripts")) {
+        for (String item : List.of("Cargo.toml", "tools", "scripts")) {
             Files.move(cargo.resolveSibling(item), projectDir.resolve(item));
         }
         return cargo;
@@ -1227,7 +1227,7 @@ class RecipePluginTest {
     private Path rustCargo() throws IOException {
         write("rust-checkout/packaging/Dockerfile.rust", "FROM scratch\nCMD [\"@/app/launch-args.json\"]\n");
         write("rust-checkout/Cargo.toml", "[workspace.package]\nversion = \"0.1.0\"\n");
-        write("rust-checkout/xtask/Cargo.toml", "");
+        write("rust-checkout/tools/xtask/Cargo.toml", "");
         write("rust-checkout/scripts/stage-control-plane-rootfs.sh", "#!/bin/sh\ntest -x \"$1/bin/nanofaas\"\n");
         write("rust-checkout/cargo", SCRIPT_HEADER + """
                 set -eu

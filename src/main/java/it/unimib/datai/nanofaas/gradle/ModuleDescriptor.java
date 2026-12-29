@@ -8,6 +8,7 @@ public record ModuleDescriptor(
         int schemaVersion,
         String id,
         boolean defaultEnabled,
+        boolean cli,
         List<String> strongRequirements,
         List<String> weakRequirements,
         List<String> oneOfRequirements,

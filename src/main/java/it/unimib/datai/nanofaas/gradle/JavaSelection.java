@@ -39,7 +39,7 @@ record JavaSelection(Map<String, Entry> modules, String core) {
                 if (!id.matches("[a-z0-9]+(-[a-z0-9]+)*") || id.equals("all") || id.equals("none")) {
                     throw new IllegalArgumentException("Invalid control-plane module id " + id);
                 }
-                Path root = source == null ? official(modulesRoot, id) : source.root();
+                Path root = source == null ? modulesRoot.resolve(id) : source.root();
                 Path file = root.resolve("module.properties");
                 if (!Files.isRegularFile(file)) {
                     throw new IllegalArgumentException("Unknown control-plane module(s): [" + id + "] at " + file);
@@ -67,19 +67,11 @@ record JavaSelection(Map<String, Entry> modules, String core) {
         }
     }
 
-    private static Path official(Path root, String id) {
-        Path direct = root.resolve(id);
-        if (!Files.isDirectory(direct) && id.endsWith("-deployment-provider")) {
-            return root.resolve("deployment-provider").resolve(id.substring(0, id.length() - "-deployment-provider".length()));
-        }
-        return direct;
-    }
-
     private void validate() {
         List<ModuleDescriptor> resolved = new ArrayList<>();
         modules.forEach((key, module) -> {
             ModuleDescriptor d = module.descriptor();
-            resolved.add(new ModuleDescriptor(d.schemaVersion(), key, d.defaultEnabled(),
+            resolved.add(new ModuleDescriptor(d.schemaVersion(), key, d.defaultEnabled(), d.cli(),
                     bind(module, d.strongRequirements()), bind(module, d.weakRequirements()),
                     bind(module, d.oneOfRequirements()), bind(module, d.conflicts())));
         });
@@ -148,7 +140,7 @@ record JavaSelection(Map<String, Entry> modules, String core) {
     }
 
     static String apiPath(String key) {
-        return key.equals("p2p-discovery") ? ":p2p-api" : ":" + key + "-api";
+        return ":" + key + "-api";
     }
 
     static JavaSelection of(Project root) {
