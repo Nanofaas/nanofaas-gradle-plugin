@@ -30,7 +30,8 @@ final class VerifyJavaModules {
         Map<String, Set<String>> sources = new HashMap<>();
         Map<String, String> fingerprints = new HashMap<>();
         List<String> projects = new ArrayList<>(List.of(":control-plane"));
-        for (String name : List.of(":common", ":execution-runtime", ":control-plane-api", ":deployment-provider-api")) {
+        for (String name : List.of(":protocol", ":execution-runtime", ":execution-runtime-api", ":core-services",
+                ":core-api", ":http-api", ":metrics", ":metrics-api", ":deployment-provider-api")) {
             if (root.findProject(name) != null) projects.add(name);
         }
         selection.modules().forEach((key, module) -> {
@@ -45,17 +46,21 @@ final class VerifyJavaModules {
                 }
                 projects.add(name);
             }
-            if (!Files.isRegularFile(dir.resolve("cli.properties"))) {
-                throw new GradleException(module.id() + ": missing cli.properties");
+            if (module.descriptor().cli() != Files.isRegularFile(dir.resolve("cli.properties"))) {
+                throw new GradleException(module.id() + ": cli must agree with cli.properties");
+            }
+            if (module.descriptor().cli()) {
+                sources.put(key + ":cli", classes(dir.resolve("cli/src/main/java")));
+                sources.put(key, classes(dir.resolve("cli/src/test/java")));
+            } else if (Files.exists(dir.resolve("cli/src"))) {
+                throw new GradleException(module.id() + ": cli=false forbids CLI sources");
             }
             if (!Files.isRegularFile(dir.resolve("api/build.gradle")) && !Files.isRegularFile(dir.resolve("api/build.gradle.kts"))) {
                 throw new GradleException(module.id() + ": missing API build");
             }
             sources.put(server + ":main", classes(dir.resolve("src/main/java")));
-            sources.put(key + ":cli", classes(dir.resolve("cli/src/main/java")));
-            sources.put(server, classes(dir.resolve("src/test/java")));
+            sources.put(server, classes(dir.resolve("tests/java")));
             sources.put(api, classes(dir.resolve("api/src/test/java")));
-            sources.put(key, classes(dir.resolve("cli/src/test/java")));
             if (module.source() != null) fingerprints.put(key, JavaModuleSource.contentHash(dir));
         });
 
@@ -68,6 +73,7 @@ final class VerifyJavaModules {
             task.doLast(ignored -> {
                 passed.require(client.getPath(), null);
                 selection.modules().forEach((key, module) -> {
+                    if (!module.descriptor().cli()) return;
                     requireCompiled(client, sources.get(key + ":cli"));
                     passed.require(module.identity() + " CLI", sources.get(key));
                 });

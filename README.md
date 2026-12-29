@@ -7,13 +7,13 @@ conflicts, composes OpenAPI documents, and validates and assembles YAML recipes.
 - Repository: `Nanofaas/nanofaas-gradle-plugin`
 - Plugin ID: `io.github.nanofaas.build`
 - Implementation artifact: `io.github.nanofaas:nanofaas-gradle-plugin`
-- Release: `0.3.0`
+- Development version: `0.4.0`
 - Requirements: **Java 25**, **Gradle 9.7.1** (the included wrapper).
 - License: [MIT](LICENSE).
 
 ## Apply the plugin
 
-Apply version `0.3.0` from the Gradle Plugin Portal in
+Use `includeBuild("../nanofaas-gradle-plugin")` inside `pluginManagement` for local development. After publication, apply version `0.4.0` from the Gradle Plugin Portal in
 **`settings.gradle`**, before the project includes:
 
 ```groovy
@@ -25,12 +25,11 @@ pluginManagement {
 }
 
 plugins {
-    id 'io.github.nanofaas.build' version '0.3.0'
+    id 'io.github.nanofaas.build' version '0.4.0'
 }
 ```
 
-The Java control plane pins the version in `nanofaasGradlePluginVersion`.
-Rust, functions and the platform use `nanofaasPluginVersion`.
+Java, Rust, functions and the platform pin `nanofaasPluginVersion`.
 See [local development](#check-the-published-marker-locally) to test a
 plugin build before publishing.
 
@@ -242,7 +241,7 @@ Validating a recipe and building a JVM artifact need no Docker daemon or GraalVM
 Create `recipes/tutorial.yaml`:
 
 ```yaml
-# yaml-language-server: $schema=https://raw.githubusercontent.com/Nanofaas/nanofaas-gradle-plugin/v0.3.0/src/main/resources/recipes/recipe-v3.schema.json
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Nanofaas/nanofaas-gradle-plugin/v0.4.0/src/main/resources/recipes/recipe-v3.schema.json
 schemaVersion: 3
 name: tutorial
 controlPlane:
@@ -318,17 +317,16 @@ image. Full assembly stages the ZIP in `cli/` and omits it by default.
 ## Java module sources and verification
 
 With a Java recipe, the settings plugin reads only the listed modules. For an
-official ID it opens `platform/modules/<id>`, or the corresponding provider
-under `platform/modules/deployment-provider/`. A build without a recipe
+official ID, including deployment providers, it opens `platform/modules/<id>`. A build without a recipe
 keeps repository discovery and the existing selectors.
 
 A host opts into enforced verification by setting `nanofaasCoreVersion=x.y.z`
 in `gradle.properties`. Its settings register a sibling `:<key>-api` project
-for every selected server (the historical `:p2p-api` name is retained).
+for every selected server.
 Official servers and APIs use the core version. Each module owns its server,
-`api/` and `cli/` sources and tests, plus `module.properties` and
-`cli.properties`. A CLI without commands declares `noop=true` and tests its
-empty registration method.
+`api/` and `tests/java` sources and declares `cli=true` or `cli=false` in
+`module.properties`. Only modules with commands provide `cli.properties`
+and production and test code under `cli/src`. Rust builds use `tools/xtask`.
 
 ```yaml
 schemaVersion: 3
@@ -528,13 +526,11 @@ platform/modules/
   sync-queue/                 # :control-plane-modules:sync-queue
     module.properties         # id=sync-queue
     api/build.gradle          # not a module: include it from settings.gradle
-  deployment-provider/        # container: no build file, searched
-    api/build.gradle          # not a module
-    k8s/                      # :control-plane-modules:k8s-deployment-provider
-      build.gradle
-      module.properties       # id=k8s-deployment-provider
-      openapi.yaml
-  execution-runtime/build.gradle  # no descriptor: a project, not a module
+  k8s-deployment-provider/
+    build.gradle
+    module.properties         # id=k8s-deployment-provider
+    api/build.gradle
+    openapi.yaml
 ```
 
 When upgrading a flat layout from 0.1.4, check IDs previously used with
@@ -553,7 +549,7 @@ own paths.
 `requires.strong` adds implementation dependencies; `requires.weak` adds
 compile-only dependencies. `requires.oneOf` validates that at least one provider
 is selected, without adding a dependency. All references must name known modules.
-The plugin composes `openapi/core.yaml` with the `openapi.yaml` fragment in each
+The plugin composes `platform/control-plane/core/http/api/openapi/core.yaml` with the `openapi.yaml` fragment in each
 selected module's directory, when present, for the `:control-plane` project's
 resources.
 
@@ -606,9 +602,9 @@ cd ../nanofaas
 ./gradlew test -PnanofaasPluginDir="$PWD/../nanofaas-gradle-plugin"
 ```
 
-The platform uses `nanofaasPluginDir`. The Java control-plane checkout
-uses `nanofaasGradlePluginDir` for the same purpose. Omit the override to
-verify the published version.
+Use `nanofaasPluginDir` for the platform and both control planes. To verify
+the published version, omit the override and use an isolated checkout
+without a sibling plugin build.
 
 ### Check the published marker locally
 
@@ -654,8 +650,8 @@ For a release, set `version` in `gradle.properties`, commit and push the changes
 then push a matching version tag:
 
 ```bash
-git tag v0.3.0
-git push origin v0.3.0
+git tag v0.4.0
+git push origin v0.4.0
 ```
 
 The workflow rejects a tag whose version differs from `gradle.properties`, checks
@@ -674,7 +670,7 @@ precedence over `TieredStopAtLevel`, whose last value selects C1 versus full
 tiering when JIT is enabled. These values describe configuration, not proof
 that a specific application method reached C2.
 
-Use NanoFaaS's existing `-PnanofaasGradlePluginDir=/path/to/this/checkout`
+Use NanoFaaS's existing `-PnanofaasPluginDir=/path/to/this/checkout`
 override to verify a local checkout. Reports produced by 0.1.2 are unchanged.
 Consumers validating recipe metadata must recognize `interpreted` before
 adopting this version. Do not rewrite reports produced by older releases.

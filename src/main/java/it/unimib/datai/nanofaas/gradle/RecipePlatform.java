@@ -287,10 +287,6 @@ final class RecipePlatform {
                 "-PnanofaasRole=" + part.role(), "-Precipe=" + part.input(),
                 (cliOnly ? "-PrecipeCliOutput=" : "-PrecipeOutput=") + part.output()));
         if (part.role().equals("java") && !cliOnly) addContainerdRepository(args);
-        if (part.role().equals("java") && project.hasProperty("nanofaasPluginDir")) {
-            // The existing Java settings file still uses the original includeBuild property.
-            args.add("-PnanofaasGradlePluginDir=" + root.resolve(project.property("nanofaasPluginDir").toString()).normalize());
-        }
         if (part.role().equals("functions")) {
             if (sources != null) {
                 args.add("-PnanofaasBom=" + root.resolve("bom.yaml"));

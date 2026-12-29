@@ -207,7 +207,7 @@ public final class ControlPlaneModulesPlugin implements Plugin<Settings> {
         Provider<Directory> generatedDir = project.getLayout().getBuildDirectory().dir("generated/openapi");
         TaskProvider<ComposeOpenApiTask> composeTask = project.getTasks().register(
                 "composeControlPlaneOpenApi", ComposeOpenApiTask.class, task -> {
-                    task.getCoreDocument().set(project.getRootProject().file("openapi/core.yaml"));
+                    task.getCoreDocument().set(project.getRootProject().file("platform/control-plane/core/http/api/openapi/core.yaml"));
                     task.getFragments().setFrom(owners.keySet());
                     task.getModuleIds().set(owners.values());
                     task.getDiscoveredOwners().set(owners);

@@ -26,6 +26,19 @@ class JavaSelectionTest {
     Path directory;
 
     @Test
+    void derivesOfficialPathsFromTheFullModuleId() throws Exception {
+        Path modules = Files.createDirectory(directory.resolve("modules"));
+        String provider = "k8s-deployment-provider";
+        official(modules, provider, "", "", "", "");
+        assertThat(resolve(modules, "1.2.0", textModule(provider)).modules()).containsOnlyKeys(provider);
+        assertThat(JavaSelection.apiPath("p2p-discovery")).isEqualTo(":p2p-discovery-api");
+
+        Files.move(modules.resolve(provider), Files.createDirectory(modules.resolve("deployment-provider")).resolve("k8s"));
+        assertThatThrownBy(() -> resolve(modules, "1.2.0", textModule(provider)))
+                .isInstanceOf(GradleException.class).hasMessageContaining("Unknown control-plane module(s)");
+    }
+
+    @Test
     void ignoresMalformedUnselectedOfficialModules() throws Exception {
         Path modules = Files.createDirectory(directory.resolve("modules"));
         official(modules, "selected", "", "", "", "");

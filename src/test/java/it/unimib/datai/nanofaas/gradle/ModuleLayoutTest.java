@@ -87,9 +87,15 @@ class ModuleLayoutTest {
         write("recipe.yaml", "schemaVersion: 3\nname: demo\n"
                 + "controlPlane: {modules: [sync-queue, k8s-deployment-provider], build: {mode: jvm}}\n");
 
-        assertThat(run("printSelection", "validateRecipe", "-Precipe=recipe.yaml").getOutput())
-                .contains("modules=[k8s-deployment-provider, sync-queue]")
-                .contains("Control-plane modules: k8s-deployment-provider, sync-queue");
+        if (NESTED.equals(k8sDir)) {
+            assertThat(fails("validateRecipe", "-Precipe=recipe.yaml"))
+                    .contains("controlPlane.modules: Unknown control-plane module(s): [k8s-deployment-provider]")
+                    .contains("platform/modules/k8s-deployment-provider/module.properties");
+        } else {
+            assertThat(run("printSelection", "validateRecipe", "-Precipe=recipe.yaml").getOutput())
+                    .contains("modules=[k8s-deployment-provider, sync-queue]")
+                    .contains("Control-plane modules: k8s-deployment-provider, sync-queue");
+        }
 
         write("recipe.yaml", "schemaVersion: 3\nname: demo\n"
                 + "controlPlane: {modules: [k8s], build: {mode: jvm}}\n");
@@ -262,7 +268,7 @@ class ModuleLayoutTest {
                     }
                 }
                 """);
-        write("openapi/core.yaml", """
+        write("platform/control-plane/core/http/api/openapi/core.yaml", """
                 openapi: 3.0.3
                 info:
                   title: Core
@@ -319,7 +325,7 @@ class ModuleLayoutTest {
                 plugins { id 'java' }
                 tasks.register('bootJar', Jar)
                 tasks.register('customOpenApi', it.unimib.datai.nanofaas.gradle.ComposeOpenApiTask) {
-                    coreDocument = rootProject.file('openapi/core.yaml')
+                    coreDocument = rootProject.file('platform/control-plane/core/http/api/openapi/core.yaml')
                     fragments.from(rootProject.file('platform/modules/k8s-deployment-provider/openapi.yaml'),
                                    rootProject.file('platform/modules/sync-queue/openapi.yaml'))
                     moduleIds.set(['sync-queue'])

@@ -16,7 +16,7 @@ fi
 
 plugin_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 source_root=$(CDPATH= cd -- "$1" && pwd -P)
-test -f "$source_root/xtask/Cargo.toml" || { echo "Missing xtask/Cargo.toml: $source_root" >&2; exit 1; }
+test -f "$source_root/tools/xtask/Cargo.toml" || { echo "Missing tools/xtask/Cargo.toml: $source_root" >&2; exit 1; }
 test -d "$source_root/platform/control-plane/core" || { echo "Missing platform/control-plane/core: $source_root" >&2; exit 1; }
 test -f "$source_root/platform/modules/async-queue/Cargo.toml" \
     || { echo "Missing async-queue manifest: $source_root/platform/modules/async-queue" >&2; exit 1; }
@@ -53,11 +53,11 @@ def ignore(parent, names):
 
 for name in ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml"):
     shutil.copyfile(source / name, checkout / name)
-for name in ("crates", "xtask", "platform", "tools", "scripts", "tests"):
+for name in ("clients", "platform", "tools", "scripts", "tests"):
     if (source / name).is_dir():
         shutil.copytree(source / name, checkout / name, ignore=ignore)
 
-ids = sorted(path.parent.name.replace("_", "-") for path in (checkout / "crates").rglob("module.properties"))
+ids = sorted(path.parent.name.replace("_", "-") for path in (checkout / "clients").rglob("module.properties"))
 ids += sorted(path.parent.name.replace("_", "-") for path in (checkout / "platform").rglob("module.properties"))
 if sorted(ids) != ["async-queue"]:
     raise SystemExit(f"partial checkout contains unexpected module descriptors: {ids}")
@@ -96,7 +96,7 @@ shutil.copytree(Path(sys.argv[1]), Path(sys.argv[2]),
 # Keep the clone bound to the same core API after moving it outside the checkout.
 manifest = Path(sys.argv[2]) / "Cargo.toml"
 manifest.write_text(manifest.read_text().replace(
-    '"../../control-plane/core/core-api"', '"../partial-rust/platform/control-plane/core/core-api"'))
+    '"../../control-plane/core/core-services/api"', '"../partial-rust/platform/control-plane/core/core-services/api"'))
 descriptor = Path(sys.argv[2]) / "module.properties"
 contents = descriptor.read_text().replace("schemaVersion=1\n", "schemaVersion=2\n")
 descriptor.write_text(contents + f"requires.core=>={sys.argv[3]}\n")
